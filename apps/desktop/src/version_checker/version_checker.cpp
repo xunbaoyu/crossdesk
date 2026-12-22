@@ -171,10 +171,8 @@ UpdateCheckResult ParseManifest(const std::string& body) {
 #if !defined(__linux__)
       info->download_url = updater::DownloadUrl(manifest.dump(), platform, info->version);
 #endif
-#if !CROSSDESK_PORTABLE
-      if (updater::DownloadUrl(manifest.dump(), platform, info->version) != "https://crossdesk.cn")
+      if (updater::DownloadUrl(manifest.dump(), platform, info->version) != "https://desk.skyyzf.xin/updates/")
         info->update_envelope = updater::SignedDownload(manifest.dump(), platform);
-#endif
 #endif
       LOG_INFO("Fetched version.json: latest_version={}, releaseDate={}, patch={}",
                info->version, info->release_date, info->patch);
@@ -192,7 +190,7 @@ UpdateCheckResult ParseManifest(const std::string& body) {
 UpdateCheckResult CheckUpdateViaProxy(const HttpProxyRoute& proxy) {
   if (!proxy.valid || !InitializeCurl()) return UpdateCheckError::Failed;
   using Clock = std::chrono::steady_clock;
-  const auto url = std::string("https://") + kUpdateServerHost + "/version.json";
+  const auto url = std::string(kUpdateManifestUrl);
   // Give a stalled connection one fresh attempt within the original budget.
   // Both attempts use the same route, including an explicitly selected proxy.
   const auto deadline = Clock::now() + 15s;

@@ -671,6 +671,9 @@ function setup_targets()
                 "CROSSDESK_UPDATE_PUBLIC_KEY must be a 32-byte lowercase hex Ed25519 public key")
         end)
         add_files("apps/desktop/src/updater/package_download.cpp")
+        if is_config("CROSSDESK_PORTABLE", true) then
+            add_defines("CROSSDESK_PORTABLE=1")
+        end
         add_files("apps/desktop/src/updater/update_core.cpp",
             {defines = {version_define, "CROSSDESK_UPDATE_PUBLIC_KEY=\"" .. update_key .. "\""}})
         if is_os("windows") then
@@ -758,11 +761,9 @@ function setup_targets()
         add_packages("libyuv", "tinyfiledialogs", "openssl3", "libsdl3", "nlohmann_json", "asio", "websocketpp")
         add_defines("ASIO_STANDALONE")
         add_files("apps/desktop/src/network/lan/*.cpp")
-        if not is_config("CROSSDESK_PORTABLE", true) then
-            add_defines("CROSSDESK_HAS_UPDATER=1", {public = true})
-            add_deps("updater_core")
-            add_files("apps/desktop/src/updater/update_controller.cpp")
-        end
+        add_defines("CROSSDESK_HAS_UPDATER=1", {public = true})
+        add_deps("updater_core")
+        add_files("apps/desktop/src/updater/update_controller.cpp")
         if is_config("CROSSDESK_PORTABLE", true) then
             -- RuntimeState changes layout in portable builds. Consumers of GUI
             -- headers must see the same definition, without affecting its deps.

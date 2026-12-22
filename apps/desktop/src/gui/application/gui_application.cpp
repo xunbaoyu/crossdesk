@@ -3333,7 +3333,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
   main->on_open_manual_download([this] {
     const auto& latest = update_checker_->latest();
     OpenUrl(latest && !latest->download_url.empty() ? latest->download_url
-                                                   : "https://crossdesk.cn");
+                                                   : "https://desk.skyyzf.xin/updates/");
   });
   main->on_open_download([this, main] {
 #if CROSSDESK_HAS_UPDATER
@@ -3377,7 +3377,7 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
     const std::string link(url);
     if (link.starts_with("https://")) OpenUrl(link);
   });
-  main->on_open_website([this] { OpenUrl("https://crossdesk.cn"); });
+  main->on_open_website([this] { OpenUrl("https://desk.skyyzf.xin/updates/"); });
   main->on_prepare_vb_cable([this] {
 #ifdef _WIN32
     std::lock_guard lock(incoming_microphone_mutex_);
@@ -4706,7 +4706,7 @@ void GuiApplication::PollUpdateCheck() {
          ui_->main->get_update_confirm_open() || ui_->wall->get_update_confirm_open()},
         [this] { return config_center_->GetUpdateProxy(); });
     bool allow_commit = true;
-#ifdef _WIN32
+#if defined(_WIN32) && !CROSSDESK_PORTABLE
     // Wait for the service host to observe the maintenance lock. It cannot
     // take new connections while the GUI exits and Windows requests UAC.
     if (updater_->installing_when_idle() && managed_host_frontend_)

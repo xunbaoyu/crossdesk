@@ -1731,15 +1731,24 @@ export component MainWindow inherits Window {
                 font-size: 11px; font-weight: 600; color: WorkbenchStyle.muted-text;
                 vertical-alignment: center; overflow: elide;
             }
-            WorkbenchButton {
-                x: parent.width - 34px; y: 97px; width: 22px; height: 22px;
-                quiet: true;
-                text: "+"; text-size: 15px;
-                tooltip: root.zh-locale ? "新建分组" : "New group";
-                clicked => {
-                    root.create-group-input = "";
-                    root.create-group-error = "";
-                    root.create-group-open = true;
+            add-group-btn := Rectangle {
+                x: parent.width - 34px; y: 97px; width: 24px; height: 22px;
+                border-radius: 5px;
+                background: add-group-touch.pressed ? ButtonStyle.pressed
+                    : add-group-touch.has-hover ? ButtonStyle.hover : transparent;
+                Text {
+                    width: parent.width; height: parent.height;
+                    text: "+"; font-size: 16px; font-weight: 600;
+                    color: WorkbenchStyle.text;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                add-group-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.create-group-input = "";
+                        root.create-group-error = "";
+                        root.create-group-open = true;
+                    }
                 }
             }
 
@@ -3744,6 +3753,7 @@ export component MainWindow inherits Window {
                 if !root.account-logged-in: VerticalLayout {
                     spacing: 10px;
                     ModeSwitch {
+                        width: 196px;
                         checked: root.account-register-mode;
                         left-label: root.zh-locale ? "账号登录" : "Sign In";
                         right-label: root.zh-locale ? "注册账号" : "Register";
@@ -5472,7 +5482,7 @@ export component MainWindow inherits Window {
                             accessible-label: update-website-label.text;
                             accessible-action-default => { root.open-website(); }
                             update-website-label := Text {
-                                text: UiStrings.access-website + "https://crossdesk.cn";
+                                text: UiStrings.access-website + "https://desk.skyyzf.xin/updates/";
                                 color: website-touch.has-hover ? UiTheme.pick(#254cc0, #b3ceff) : WorkbenchStyle.accent;
                                 font-size: 13px;
                                 vertical-alignment: center;

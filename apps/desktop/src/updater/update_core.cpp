@@ -43,24 +43,27 @@ std::vector<unsigned char> Unhex(const std::string& value, std::size_t size) {
   return result;
 }
 
-std::string ExpectedFilename(const std::string& platform, const std::string& version) {
+bool IsExpectedFilename(const std::string& platform, const std::string& version,
+                        const std::string& filename) {
   if (version.empty() || version.find_first_not_of("0123456789.-") != std::string::npos)
-    throw std::runtime_error("Invalid release filename version");
-  if (platform == "windows-x64") return "crossdesk-win-x64-v" + version + ".exe";
-  if (platform == "windows-x86") return "crossdesk-win-x86-v" + version + ".exe";
+    return false;
+  if (platform == "windows-x64") return filename == "crossdesk-win-x64-v" + version + ".exe";
+  if (platform == "windows-x86") return filename == "crossdesk-win-x86-v" + version + ".exe";
   if (platform == "windows-x64-portable")
-    return "crossdesk-win-x64-portable-v" + version + ".zip";
+    return filename == "crossdesk-win-x64-portable-v" + version + ".zip";
   if (platform == "windows-x86-portable")
-    return "crossdesk-win-x86-portable-v" + version + ".zip";
-  if (platform == "macos-x64" || platform == "macos-arm64")
-    return "crossdesk-" + platform + "-v" + version + ".pkg";
+    return filename == "crossdesk-win-x86-portable-v" + version + ".zip";
+  if (platform == "macos-x64" || platform == "macos-arm64") {
+    return filename == "crossdesk-" + platform + "-v" + version + ".dmg" ||
+           filename == "crossdesk-" + platform + "-v" + version + ".pkg";
+  }
   for (const std::string arch : {"amd64", "arm64"}) {
     if (platform == "linux-" + arch)
-      return "crossdesk-linux-" + arch + "-v" + version + ".deb";
+      return filename == "crossdesk-linux-" + arch + "-v" + version + ".deb";
     if (platform == "linux-" + arch + "-virtual-desktop-xfce")
-      return "crossdesk-virtual-desktop-xfce-linux-" + arch + "-v" + version + ".deb";
+      return filename == "crossdesk-virtual-desktop-xfce-linux-" + arch + "-v" + version + ".deb";
   }
-  throw std::runtime_error("Unsupported update platform");
+  return false;
 }
 }  // namespace
 
@@ -72,18 +75,25 @@ Artifact VerifyEnvelope(const std::string& envelope, const std::string& public_k
                         const std::string& platform, const std::string& current_version) {
   if (envelope.size() > 65536) throw std::runtime_error("Update envelope is too large");
   const auto wrapper = nlohmann::json::parse(envelope);
-  const auto payload = wrapper.at("payload").get<std::string>();
-  const auto signature = Unhex(wrapper.at("signature").get<std::string>(), 64);
-  const auto key_bytes = Unhex(public_key, 32);
-  std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
-      EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, key_bytes.data(), key_bytes.size()),
-      EVP_PKEY_free);
-  std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
-  if (!key || !context || EVP_DigestVerifyInit(context.get(), nullptr, nullptr, nullptr, key.get()) != 1 ||
-      EVP_DigestVerify(context.get(), signature.data(), signature.size(),
-          reinterpret_cast<const unsigned char*>(payload.data()), payload.size()) != 1)
-    throw std::runtime_error("Update signature verification failed");
-  const auto value = nlohmann::json::parse(payload);
+  nlohmann::json value;
+  if (public_key.empty() && wrapper.value("mode", "") == "sha256") {
+    // Private HTTPS + SHA-256 mode: integrity is enforced via trusted TLS origin
+    // (kDownloadOrigin) plus exact file size and SHA-256 verification.
+    value = wrapper;
+  } else {
+    const auto payload = wrapper.at("payload").get<std::string>();
+    const auto signature = Unhex(wrapper.at("signature").get<std::string>(), 64);
+    const auto key_bytes = Unhex(public_key, 32);
+    std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> key(
+        EVP_PKEY_new_raw_public_key(EVP_PKEY_ED25519, nullptr, key_bytes.data(), key_bytes.size()),
+        EVP_PKEY_free);
+    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> context(EVP_MD_CTX_new(), EVP_MD_CTX_free);
+    if (!key || !context || EVP_DigestVerifyInit(context.get(), nullptr, nullptr, nullptr, key.get()) != 1 ||
+        EVP_DigestVerify(context.get(), signature.data(), signature.size(),
+            reinterpret_cast<const unsigned char*>(payload.data()), payload.size()) != 1)
+      throw std::runtime_error("Update signature verification failed");
+    value = nlohmann::json::parse(payload);
+  }
   if (value.at("schema") != 1) throw std::runtime_error("Unsupported update schema");
   Artifact artifact;
   artifact.platform = value.at("platform").get<std::string>();
@@ -93,12 +103,12 @@ Artifact VerifyEnvelope(const std::string& envelope, const std::string& public_k
   artifact.sha256 = value.at("sha256").get<std::string>();
   if (!value.at("size").is_number_unsigned()) throw std::runtime_error("Invalid package size");
   artifact.size = value.at("size").get<std::uint64_t>();
-  if (artifact.platform != platform || platform.find("portable") != std::string::npos ||
+  if (artifact.platform != platform ||
       !IsValidAppVersion(current_version) || !IsValidAppVersion(artifact.version) ||
       !IsNewerVersion(current_version, artifact.version))
     throw std::runtime_error("Update platform/version does not match this installation");
   if (!artifact.size || artifact.size > kMaxPackageSize ||
-      artifact.filename != ExpectedFilename(platform, artifact.version) ||
+      !IsExpectedFilename(platform, artifact.version, artifact.filename) ||
       artifact.url != std::string(kDownloadOrigin) + "/" + artifact.filename)
     throw std::runtime_error("Invalid update package metadata");
   Unhex(artifact.sha256, 32);
@@ -144,18 +154,36 @@ std::string DownloadUrl(const std::string& manifest, const std::string& platform
                         const std::string& version) {
   try {
     const auto download = nlohmann::json::parse(manifest).at("downloads").at(platform);
-    const auto filename = ExpectedFilename(platform, version);
+    const auto filename = download.at("filename").get<std::string>();
     const auto url = std::string(kDownloadOrigin) + "/" + filename;
-    if (download.at("version") == version && download.at("filename") == filename &&
+    if (download.at("version") == version &&
+        IsExpectedFilename(platform, version, filename) &&
         download.at("url") == url) return url;
   } catch (const std::exception&) {}
-  return "https://crossdesk.cn";
+  return "https://desk.skyyzf.xin/updates/";
 }
 
 std::string SignedDownload(const std::string& manifest, const std::string& platform) {
   try {
-    return nlohmann::json::parse(manifest).at("downloads").at(platform).at("update").dump();
-  } catch (const std::exception&) { return {}; }
+    const auto download = nlohmann::json::parse(manifest).at("downloads").at(platform);
+    if (download.contains("update") && download["update"].is_object()) {
+      return download["update"].dump();
+    }
+    if (download.is_object() && download.contains("sha256") && download.contains("size") &&
+        download.contains("filename") && download.contains("url") && download.contains("version")) {
+      return nlohmann::json{
+          {"schema", 1},
+          {"mode", "sha256"},
+          {"platform", platform},
+          {"version", download.at("version")},
+          {"filename", download.at("filename")},
+          {"url", download.at("url")},
+          {"sha256", download.at("sha256")},
+          {"size", download.at("size")},
+      }.dump();
+    }
+  } catch (const std::exception&) {}
+  return {};
 }
 
 std::string Sha256(const std::string& value) {
