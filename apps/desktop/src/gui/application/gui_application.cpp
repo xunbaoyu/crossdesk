@@ -1666,6 +1666,9 @@ struct GuiApplication::SlintUi {
   bool gallery_previous_mouse_control = false;
   std::shared_ptr<slint::VectorModel<ui::RecentConnection>> recent_model =
       std::make_shared<slint::VectorModel<ui::RecentConnection>>();
+  std::shared_ptr<slint::VectorModel<ui::SidebarGroupItem>> sidebar_groups_model =
+      std::make_shared<slint::VectorModel<ui::SidebarGroupItem>>();
+  std::string sidebar_groups_signature;
   struct TransferNotification {
     std::chrono::steady_clock::time_point completed_at{};
     RemoteSession::FileTransferInfo info;
@@ -2351,6 +2354,10 @@ void GuiApplication::InitializeUi() {
   ui_->main->set_release_note_blocks(ui_->release_note_blocks_model);
   RegisterFontAwesome(ui_->main->window());
   ui_->main->set_recent_connections(ui_->recent_model);
+  ui_->main->set_sidebar_groups(ui_->sidebar_groups_model);
+  ui_->main->set_recent_list_view(config_center_->IsRecentListView());
+  ui_->main->set_sync_server_url(UiText(config_center_->GetSyncServerUrl()));
+  account_sync_.Initialize(PathFromUtf8(cache_path_));
   LoadHistoryWorkspace();
   ui_->wall->set_gallery_tiles(ui_->gallery_model);
   ui_->wall->set_gallery_selected_devices(ui_->gallery_selected_model);
@@ -2397,6 +2404,12 @@ void GuiApplication::InitializeUi() {
         ui_->connection_window.connection_position =
             slint::LogicalPosition({saved.at("connection_x").get<float>(),
                                     saved.at("connection_y").get<float>()});
+      if (saved.contains("connection_width") && saved.contains("connection_height")) {
+        const int cw = std::clamp(saved.value("connection_width", 880), 760, 7680);
+        const int ch = std::clamp(saved.value("connection_height", 640), 520, 4320);
+        ui_->connection_window.connection_size =
+            slint::LogicalSize(slint::Size<float>{float(cw), float(ch)});
+      }
       ui_->gallery_window.position_scale = saved.value("wall_position_scale", 0.0f);
       ui_->connection_window.position_scale = saved.value("connection_position_scale", 0.0f);
       const float tile_width = saved.value("tile_width", 216.0f);
@@ -2590,6 +2603,7 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
   }
   main->set_roughtime_enabled(config_center_->IsRoughtimeEnabled());
   main->set_force_relay_enabled(config_center_->IsForceRelay());
+  main->set_sync_server_url(UiText(config_center_->GetSyncServerUrl()));
   ResetServerDraft(gallery_window);
 #ifdef _WIN32
   // The machine setting can also be changed by the CLI or another admin.
@@ -2751,6 +2765,70 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
       ui_->recent_group_filter = ui_->recent_filter_groups[index - 2];
     else ui_->recent_group_filter.reset();
     SyncMainWindow();
+  });
+  main->on_recent_view_mode_changed([this](bool list_view) {
+    config_center_->SetRecentListView(list_view);
+    SyncMainWindow();
+  });
+  main->on_recent_presence_filter_changed([this](int) {
+    SyncMainWindow();
+  });
+  main->on_create_group([this](slint::SharedString name) {
+    return CreateGroup(std::string(name));
+  });
+  main->on_account_login([this, main](slint::SharedString username,
+                                      slint::SharedString password,
+                                      slint::SharedString server_url) {
+    const std::string url = Trim(std::string(server_url));
+    if (!url.empty()) {
+      if (config_center_->SetSyncServerUrl(url) != 0) {
+        main->set_account_dialog_error(UiText(AccountSyncErrorText("invalid_sync_url")));
+        return;
+      }
+      ui_->main->set_sync_server_url(UiText(config_center_->GetSyncServerUrl()));
+      ui_->wall->set_sync_server_url(UiText(config_center_->GetSyncServerUrl()));
+    }
+    main->set_account_dialog_error("");
+    account_status_override_.clear();
+    account_status_is_error_ = false;
+    account_sync_.RequestLogin(config_center_->GetSyncServerUrl(),
+                               config_center_->GetUpdateProxy(),
+                               Trim(std::string(username)),
+                               std::string(password),
+                               std::string(client_id_));
+  });
+  main->on_account_register([this, main](slint::SharedString username,
+                                         slint::SharedString password,
+                                         slint::SharedString invite_code,
+                                         slint::SharedString server_url) {
+    const std::string url = Trim(std::string(server_url));
+    if (!url.empty()) {
+      if (config_center_->SetSyncServerUrl(url) != 0) {
+        main->set_account_dialog_error(UiText(AccountSyncErrorText("invalid_sync_url")));
+        return;
+      }
+      ui_->main->set_sync_server_url(UiText(config_center_->GetSyncServerUrl()));
+      ui_->wall->set_sync_server_url(UiText(config_center_->GetSyncServerUrl()));
+    }
+    main->set_account_dialog_error("");
+    account_status_override_.clear();
+    account_status_is_error_ = false;
+    account_sync_.RequestRegister(config_center_->GetSyncServerUrl(),
+                                  config_center_->GetUpdateProxy(),
+                                  Trim(std::string(username)),
+                                  std::string(password),
+                                  Trim(std::string(invite_code)),
+                                  std::string(client_id_));
+  });
+  main->on_account_logout([this] {
+    account_status_override_.clear();
+    account_status_is_error_ = false;
+    account_sync_initial_done_ = false;
+    account_sync_.RequestLogout(config_center_->GetSyncServerUrl(),
+                                config_center_->GetUpdateProxy());
+  });
+  main->on_account_sync_now([this] {
+    TriggerAccountSyncNow();
   });
   main->on_recent_direction_selected([this] { SyncMainWindow(); });
   main->on_rename_group(
@@ -3057,6 +3135,10 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
           settings_.SetRecentConnectionAlias(remote_id, trimmed);
         }
         settings_.SaveRecentConnectionAliases();
+        if (gallery::Workspace::ValidId(remote_id)) {
+          account_sync_.NoteDeviceModified(config_center_->ActiveServer().Key(), remote_id);
+          MarkAccountSyncDirty();
+        }
         reload_recent_connections_ = true;
         ui_->gallery_synced = {};
       });
@@ -3093,6 +3175,10 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
         return error("请先通过此域名连接并勾选「保存密码」，以确认设备身份。");
       if (result != Thumbnail::PasswordEditResult::Saved)
         return error("无法保存密码，请检查系统凭据库后重试。");
+      if (gallery::Workspace::ValidId(remote_id)) {
+        account_sync_.NoteDeviceModified(config_center_->ActiveServer().Key(), remote_id);
+        MarkAccountSyncDirty();
+      }
       ReloadRecentConnections();
     }
     return {};
@@ -3131,6 +3217,10 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
       }
       settings_.EraseRecentConnectionAlias(remote_id);
       settings_.SaveRecentConnectionAliases();
+      if (gallery::Workspace::ValidId(remote_id)) {
+        account_sync_.NoteDeviceDeleted(config_center_->ActiveServer().Key(), remote_id);
+        MarkAccountSyncDirty();
+      }
       reload_recent_connections_ = true;
     }
   });
@@ -4438,7 +4528,19 @@ void GuiApplication::Tick() {
   if (was_reloading_recent_connections && !reload_recent_connections_) {
     ui_->recent_model_signature.clear();
     ui_->recent_preview_images.clear();
+    if (!applying_cloud_sync_ && account_sync_.IsLoggedIn()) {
+      const auto server_key = config_center_->ActiveServer().Key();
+      for (const auto& [_, rec] : recent_connections_) {
+        if (rec.controller_id.empty() && rec.lan.address.empty() &&
+            gallery::Workspace::ValidId(rec.remote_id) &&
+            account_sync_.DeviceUpdatedAt(server_key, rec.remote_id) == 0) {
+          account_sync_.NoteDeviceModified(server_key, rec.remote_id);
+        }
+      }
+      MarkAccountSyncDirty();
+    }
   }
+  TickAccountSync();
   HandleConnectionStatusChange();
   TickPower();
   TickWake();
@@ -5583,6 +5685,38 @@ void GuiApplication::SyncMainWindow() {
   }
   ui_->main->set_recent_group_index(recent_group_index);
 
+  // Sync active server pill & account sync status to main window.
+  {
+    const auto active = config_center_->ActiveServer();
+    if (active.Public()) {
+      ui_->main->set_active_server_label(tr_group("官方服务器"));
+    } else {
+      ui_->main->set_active_server_label(
+          UiText(active.host + ":" + std::to_string(active.port)));
+    }
+    const bool logged_in = account_sync_.IsLoggedIn();
+    const bool busy = account_sync_.IsBusy();
+    ui_->main->set_account_logged_in(logged_in);
+    ui_->main->set_account_username(UiText(account_sync_.Username()));
+    ui_->main->set_account_busy(busy);
+    ui_->main->set_account_error(account_status_is_error_);
+    const int64_t last_ts = account_sync_.LastSyncTime();
+    ui_->main->set_account_last_sync(last_ts > 0 ? LocalDateTime(last_ts) : slint::SharedString{});
+    if (busy) {
+      ui_->main->set_account_status_text(
+          UiText(localization_language_index_ == 0 || localization_language_index_ == 3
+                     ? "同步中…" : "Syncing..."));
+    } else if (!account_status_override_.empty()) {
+      ui_->main->set_account_status_text(UiText(account_status_override_));
+    } else if (logged_in && last_ts > 0) {
+      ui_->main->set_account_status_text(
+          UiText(localization_language_index_ == 0 || localization_language_index_ == 3
+                     ? "已同步" : "Synced"));
+    } else {
+      ui_->main->set_account_status_text("");
+    }
+  }
+
   // Derive group labels from the shared workspace, including devices with
   // multiple memberships. No separate grouping metadata is stored in history.
   std::unordered_map<std::string, std::string> group_labels;
@@ -5597,6 +5731,52 @@ void GuiApplication::SyncMainWindow() {
     return props && props->connection_status_ == MiniRtcConnectionConnected &&
            !props->closing_;
   };
+  const auto is_available = [&](const Thumbnail::RecentConnection& conn) {
+    const bool is_lan = conn.incoming_lan || !conn.lan.address.empty();
+    return is_lan || IsDeviceOnlineWithCloud(conn.remote_id) ||
+           is_connected(conn.remote_id);
+  };
+
+  // Compute sidebar group device counts & online counts.
+  {
+    std::vector<ui::SidebarGroupItem> sidebar_items;
+    sidebar_items.reserve(2 + ui_->recent_filter_groups.size());
+    std::ostringstream sb_sig;
+    auto add_sidebar_item = [&](const std::string& raw_name,
+                                const slint::SharedString& label,
+                                const std::optional<std::string>& filter,
+                                bool custom) {
+      int total = 0;
+      int online = 0;
+      for (const auto& [_, conn] : recent_connections_) {
+        const bool is_lan = conn.incoming_lan || !conn.lan.address.empty();
+        if (lan_mode != is_lan || !conn.controller_id.empty()) continue;
+        if (!ui_->gallery.MatchesGroup(conn.remote_id, filter)) continue;
+        ++total;
+        if (is_available(conn)) ++online;
+      }
+      ui::SidebarGroupItem item{};
+      item.name = UiText(raw_name);
+      item.label = label;
+      item.count = total;
+      item.online_count = online;
+      item.custom = custom;
+      sb_sig << raw_name << '\0' << std::string_view(label) << '\0'
+             << total << ':' << online << ':' << custom << '\n';
+      sidebar_items.push_back(std::move(item));
+    };
+    add_sidebar_item("", tr_group("全部设备"), std::nullopt, false);
+    add_sidebar_item("__ungrouped__", tr_group("未分组"), std::string{}, false);
+    for (const auto& g : ui_->recent_filter_groups) {
+      add_sidebar_item(g, UiText(g), g, true);
+    }
+    const std::string new_sb_sig = sb_sig.str();
+    if (ui_->sidebar_groups_signature != new_sb_sig) {
+      ui_->sidebar_groups_signature = new_sb_sig;
+      ui_->sidebar_groups_model->set_vector(std::move(sidebar_items));
+    }
+  }
+
   const auto preview_size = ui_->recent_preview_resolution.Update(
       gallery::PreviewResolution::Viewport(
           ui_->main->get_recent_preview_width(),
@@ -5608,16 +5788,39 @@ void GuiApplication::SyncMainWindow() {
     ui_->recent_preview_size = preview_size;
     ui_->recent_preview_images.clear();
   }
-  const auto matches_view = [&](const Thumbnail::RecentConnection& connection) {
+  const int presence_filter = incoming ? 0 : ui_->main->get_recent_presence_filter();
+  const auto matches_group_view = [&](const Thumbnail::RecentConnection& connection) {
     const bool is_lan = connection.incoming_lan || !connection.lan.address.empty();
     return lan_mode == is_lan && incoming == !connection.controller_id.empty() &&
            (incoming ||
             ui_->gallery.MatchesGroup(connection.remote_id, ui_->recent_group_filter));
   };
+
+  int group_total_count = 0;
+  int group_online_count = 0;
+  int group_offline_count = 0;
+  for (const auto& [_, connection] : recent_connections_) {
+    if (!matches_group_view(connection)) continue;
+    ++group_total_count;
+    if (!incoming) {
+      if (is_available(connection)) ++group_online_count;
+      else ++group_offline_count;
+    }
+  }
+  ui_->main->set_recent_total_count(group_total_count);
+  ui_->main->set_recent_online_count(group_online_count);
+  ui_->main->set_recent_offline_count(group_offline_count);
+
+  const auto matches_view = [&](const Thumbnail::RecentConnection& connection) {
+    if (!matches_group_view(connection)) return false;
+    if (incoming || presence_filter == 0) return true;
+    const bool avail = is_available(connection);
+    return presence_filter == 1 ? avail : !avail;
+  };
   std::ostringstream signature_builder;
   signature_builder << save_previews << '\n'
                     << preview_size.width << ':' << preview_size.height << '\n'
-                    << lan_mode << ':' << incoming << '\n'
+                    << lan_mode << ':' << incoming << ':' << presence_filter << '\n'
                     << bool(ui_->recent_group_filter) << '\0'
                     << ui_->recent_group_filter.value_or("") << '\n';
   for (const auto& [key, connection] : recent_connections_) {
@@ -5632,7 +5835,7 @@ void GuiApplication::SyncMainWindow() {
       continue;
     }
     signature_builder << group_labels[connection.remote_id] << '\0'
-                      << device_presence_cache_.IsOnline(connection.remote_id)
+                      << IsDeviceOnlineWithCloud(connection.remote_id)
                       << '\0' << is_connected(connection.remote_id)
                       << '\n';
   }
@@ -5675,7 +5878,7 @@ void GuiApplication::SyncMainWindow() {
       item.endpoint = UiText(lan::FormatEndpoint(connection.lan.address,
                                                  connection.lan.port));
     item.online =
-        !item.lan && device_presence_cache_.IsOnline(connection.remote_id);
+        !item.lan && IsDeviceOnlineWithCloud(connection.remote_id);
     item.connected = is_connected(connection.remote_id);
     if (save_previews && !connection.image_path.empty()) {
       const auto path = connection.image_path.string();
@@ -5701,10 +5904,12 @@ void GuiApplication::SyncMainWindow() {
     model.push_back(std::move(item));
   }
   // LoadThumbnail already orders connections by last update time. Keep that
-  // order within each presence group while placing online devices first.
+  // order within each presence group while placing online/connected devices first.
   std::stable_partition(
       model.begin(), model.end(),
-      [](const ui::RecentConnection& connection) { return connection.online; });
+      [](const ui::RecentConnection& connection) {
+        return connection.online || connection.connected;
+      });
   ui_->recent_model->set_vector(std::move(model));
 }
 
@@ -9536,6 +9741,12 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
     main->set_settings_save_error(UiText(localization::Literal("保存失败，请重试", localization_language_index_)));
     return false;
   }
+  if (config_center_->SetSyncServerUrl(std::string(main->get_sync_server_url())) != 0) {
+    if (wall_changed) previous_wall.Save(shared_wall_path);
+    main->set_settings_save_error(UiText(AccountSyncErrorText("invalid_sync_url")));
+    return false;
+  }
+  ui_->Window(!gallery_window)->set_sync_server_url(UiText(config_center_->GetSyncServerUrl()));
   main->set_force_relay_enabled(config_center_->IsForceRelay());
   if (config_center_->SetTrustedDevicesOnly(main->get_trusted_devices_only()) != 0) {
     main->set_settings_save_error(UiText(localization::Literal(
@@ -9715,6 +9926,8 @@ void GuiApplication::ApplySettingsFromConfig(bool reconnect) {
       for (const auto& window : {ui_->main, ui_->wall})
         window->invoke_reset_history_view();
       LoadHistoryWorkspace();
+      account_sync_.ClearHeartbeatOnline();
+      if (account_sync_.IsLoggedIn()) TriggerAccountSyncNow();
       ui_->gallery_synced = {};
       SyncMainWindow();
     }
@@ -10986,6 +11199,10 @@ void GuiApplication::SaveGalleryWindowState() {
       state["connection_y"] = ui_->connection_window.connection_position->y;
       state["connection_position_scale"] = ui_->connection_window.position_scale;
     }
+    if (ui_->connection_window.connection_size) {
+      state["connection_width"] = int(std::lround(ui_->connection_window.connection_size->width));
+      state["connection_height"] = int(std::lround(ui_->connection_window.connection_size->height));
+    }
     const auto text = state.dump();
     if (text != ui_->saved_window_signature &&
         gallery::WriteAtomically(std::filesystem::path(cache_path_) / "deskhub.json.window", text))
@@ -11209,6 +11426,14 @@ bool GuiApplication::SaveDeviceGroups(const std::string& new_group,
   // existing session. Only the explicit wall-add actions do that.
   ui_->gallery_synced = {};
   main->set_device_group_error("");
+  if (gallery::Workspace::ValidId(id)) {
+    const auto server_key = config_center_->ActiveServer().Key();
+    account_sync_.NoteDeviceModified(server_key, id);
+    for (const auto& gname : names) {
+      if (!gname.empty()) account_sync_.NoteGroupModified(server_key, gname);
+    }
+    MarkAccountSyncDirty();
+  }
   SyncMainWindow();
   SyncGallery();
   return true;
@@ -11273,6 +11498,17 @@ bool GuiApplication::RenameGroup(const std::string& old_name,
   }
   window->set_rename_group_error("");
   ui_->gallery_synced = {};
+  {
+    const auto server_key = config_center_->ActiveServer().Key();
+    account_sync_.NoteGroupDeleted(server_key, old_name);
+    account_sync_.NoteGroupModified(server_key, trimmed);
+    for (const auto& m : ui_->gallery.members) {
+      if (m.group == trimmed && gallery::Workspace::ValidId(m.id)) {
+        account_sync_.NoteDeviceModified(server_key, m.id);
+      }
+    }
+    MarkAccountSyncDirty();
+  }
   SyncMainWindow();
   SyncGallery();
   return true;
@@ -11304,9 +11540,396 @@ bool GuiApplication::DeleteGroup(const std::string& name) {
     editor.options->set_vector(options);
   }
   ui_->gallery_synced = {};
+  {
+    const auto server_key = config_center_->ActiveServer().Key();
+    account_sync_.NoteGroupDeleted(server_key, name);
+    for (const auto& [_, rec] : recent_connections_) {
+      if (rec.controller_id.empty() && gallery::Workspace::ValidId(rec.remote_id)) {
+        account_sync_.NoteDeviceModified(server_key, rec.remote_id);
+      }
+    }
+    MarkAccountSyncDirty();
+  }
   SyncMainWindow();
   SyncGallery();
   return true;
+}
+
+bool GuiApplication::CreateGroup(const std::string& name) {
+  const auto trimmed = gallery::Workspace::TrimGroupName(name);
+  const auto validation = ui_->gallery.ValidateGroupName(
+      trimmed, ReservedGroupNames(localization_language_index_));
+  if (const auto* message = GroupNameErrorMessage(validation)) {
+    ui_->main->set_create_group_error(
+        UiText(localization::Literal(message, localization_language_index_)));
+    return false;
+  }
+  if (ui_->gallery.HasGroup(trimmed)) {
+    ui_->main->set_create_group_error(
+        UiText(localization::Literal("分组名称已存在", localization_language_index_)));
+    return false;
+  }
+  auto updated = ui_->gallery;
+  if (!updated.AddGroup(trimmed) || !updated.Save(ui_->gallery_path)) {
+    ui_->main->set_create_group_error(
+        UiText(localization::Literal("保存失败，请重试", localization_language_index_)));
+    return false;
+  }
+  ui_->gallery = std::move(updated);
+  ui_->main->set_create_group_error("");
+  ui_->gallery_synced = {};
+  account_sync_.NoteGroupModified(config_center_->ActiveServer().Key(), trimmed);
+  MarkAccountSyncDirty();
+  SyncMainWindow();
+  SyncGallery();
+  return true;
+}
+
+bool GuiApplication::IsDeviceOnlineWithCloud(const std::string& remote_id) const {
+  if (const auto live = device_presence_cache_.GetOnline(remote_id)) {
+    return *live;
+  }
+  return account_sync_.IsHeartbeatOnline(config_center_->ActiveServer().Key(), remote_id);
+}
+
+std::string GuiApplication::AccountSyncErrorText(const std::string& code) const {
+  const bool zh = localization_language_index_ == 0 || localization_language_index_ == 3;
+  if (code == "invalid_sync_url")
+    return zh ? "同步服务器地址必须以 https:// 开头" : "Sync URL must start with https://";
+  if (code == "invalid_credentials")
+    return zh ? "用户名或密码错误" : "Invalid username or password";
+  if (code == "username_taken")
+    return zh ? "该用户名已被注册" : "Username is already taken";
+  if (code == "invalid_username")
+    return zh ? "用户名需为 3–48 位字母、数字或 . _ @ -" : "Username must be 3-48 valid characters";
+  if (code == "invalid_password")
+    return zh ? "密码长度需为 6–128 位" : "Password must be 6-128 characters";
+  if (code == "registration_closed")
+    return zh ? "当前服务器已关闭公开注册（仅支持已有账号登录）" : "Public registration is closed";
+  if (code == "invite_required")
+    return zh ? "注册需要填写正确的邀请码" : "A valid invite code is required";
+  if (code == "rate_limited")
+    return zh ? "操作过于频繁，请稍后再试" : "Too many attempts, please try again later";
+  if (code == "unauthorized")
+    return zh ? "登录状态已过期，请重新登录" : "Session expired, please sign in again";
+  if (code == "tls_error")
+    return zh ? "同步服务器 TLS 证书校验失败" : "Sync server TLS certificate verification failed";
+  if (code == "network_error")
+    return zh ? "无法连接到同步服务器，请检查网络" : "Cannot reach sync server";
+  return zh ? "同步失败，请稍后重试" : "Sync failed, please try again";
+}
+
+void GuiApplication::MarkAccountSyncDirty() {
+  if (!account_sync_.IsLoggedIn()) return;
+  account_sync_dirty_ = true;
+  account_sync_dirty_at_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+}
+
+void GuiApplication::TriggerAccountSyncNow() {
+  if (!account_sync_.IsLoggedIn() || !ui_) return;
+  account_sync_dirty_ = false;
+  next_account_sync_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(45);
+
+  const auto server_key = config_center_->ActiveServer().Key();
+  AccountSyncClient::SyncRequest req;
+  req.server_url = config_center_->GetSyncServerUrl();
+  req.proxy = config_center_->GetUpdateProxy();
+  req.server_key = server_key;
+
+  const std::string local_id(client_id_);
+  const std::string local_pw(password_saved_);
+  if (gallery::Workspace::ValidId(local_id)) {
+    req.self_device.remote_id = local_id;
+    req.self_device.host_name = AccountSyncClient::LocalHostName();
+    req.self_device.platform = AccountSyncClient::LocalPlatformName();
+    req.self_device.password = local_pw;
+    last_synced_local_id_ = local_id;
+    last_synced_local_password_ = local_pw;
+  }
+
+  // Collect active groups and deleted group tombstones.
+  std::set<std::string> active_groups(ui_->gallery.groups.begin(), ui_->gallery.groups.end());
+  for (const auto& name : ui_->gallery.groups) {
+    AccountSyncClient::SyncedGroup g;
+    g.name = name;
+    g.deleted = false;
+    g.updated_at = account_sync_.GroupUpdatedAt(server_key, name);
+    if (g.updated_at == 0) g.updated_at = 1;
+    req.groups.push_back(std::move(g));
+  }
+  for (const auto& [name, ts] : account_sync_.DeletedGroups(server_key)) {
+    if (active_groups.count(name)) continue;
+    AccountSyncClient::SyncedGroup g;
+    g.name = name;
+    g.deleted = true;
+    g.updated_at = ts;
+    req.groups.push_back(std::move(g));
+  }
+
+  // Collect outgoing cloud ID devices and deleted device tombstones.
+  std::set<std::string> present_ids;
+  for (const auto& [_, rec] : recent_connections_) {
+    if (!rec.controller_id.empty() || !rec.lan.address.empty() ||
+        !gallery::Workspace::ValidId(rec.remote_id))
+      continue;
+    if (!present_ids.insert(rec.remote_id).second) continue;
+
+    AccountSyncClient::SyncedDevice d;
+    d.remote_id = rec.remote_id;
+    d.host_name = rec.remote_host_name;
+    d.alias = settings_.GetRecentConnectionAlias(rec.remote_id);
+    d.platform = HostPlatformName(rec.platform);
+    d.deleted = false;
+    d.updated_at = account_sync_.DeviceUpdatedAt(server_key, rec.remote_id);
+    if (d.updated_at == 0) d.updated_at = 1;
+    if (rec.remember_password && thumbnail_) {
+      const auto pw = thumbnail_->LoadConnectionPassword(
+          rec.remote_id, Thumbnail::ConnectionOrigin::Background);
+      if (!pw.empty()) {
+        d.password = pw;
+        d.has_password = true;
+      }
+    }
+    for (const auto& m : ui_->gallery.members) {
+      if (m.id == rec.remote_id && !m.group.empty()) {
+        d.groups.push_back(m.group);
+      }
+    }
+    req.devices.push_back(std::move(d));
+  }
+  for (const auto& [remote_id, ts] : account_sync_.DeletedDevices(server_key)) {
+    if (present_ids.count(remote_id)) continue;
+    AccountSyncClient::SyncedDevice d;
+    d.remote_id = remote_id;
+    d.deleted = true;
+    d.updated_at = ts;
+    req.devices.push_back(std::move(d));
+  }
+
+  account_sync_.RequestSync(std::move(req));
+}
+
+void GuiApplication::ApplyAccountSyncResult(const AccountSyncClient::SyncResult& result) {
+  if (!ui_ || !thumbnail_) return;
+  const auto active_key = AccountSyncClient::NormalizeServerKey(config_center_->ActiveServer().Key());
+  if (result.server_key != active_key) return;
+
+  applying_cloud_sync_ = true;
+  bool workspace_changed = false;
+  bool aliases_changed = false;
+  bool thumbnails_changed = false;
+  auto updated_gallery = ui_->gallery;
+
+  // 1. Merge groups
+  for (const auto& g : result.groups) {
+    const int64_t local_ts = account_sync_.GroupUpdatedAt(active_key, g.name);
+    if (g.deleted) {
+      if (g.updated_at >= local_ts && updated_gallery.HasGroup(g.name)) {
+        updated_gallery.DeleteGroup(g.name);
+        workspace_changed = true;
+      }
+    } else {
+      if (!updated_gallery.HasGroup(g.name)) {
+        if (updated_gallery.AddGroup(g.name)) workspace_changed = true;
+      }
+    }
+    account_sync_.RecordCloudGroupTimestamp(active_key, g.name, g.updated_at, g.deleted);
+  }
+
+  // Index local outgoing cloud devices for quick comparison.
+  std::unordered_map<std::string, std::pair<std::string, Thumbnail::RecentConnection>> local_map;
+  for (const auto& [key, rec] : recent_connections_) {
+    if (rec.controller_id.empty() && rec.lan.address.empty() &&
+        gallery::Workspace::ValidId(rec.remote_id)) {
+      local_map.emplace(rec.remote_id, std::make_pair(key, rec));
+    }
+  }
+
+  const std::string local_id(client_id_);
+  std::unordered_map<std::string, bool> heartbeat_map;
+
+  // 2. Merge devices
+  for (const auto& d : result.devices) {
+    if (!gallery::Workspace::ValidId(d.remote_id)) continue;
+    heartbeat_map[d.remote_id] = d.online_heartbeat;
+    const int64_t local_ts = account_sync_.DeviceUpdatedAt(active_key, d.remote_id);
+    if (d.remote_id == local_id) {
+      account_sync_.RecordCloudDeviceTimestamp(active_key, d.remote_id, d.updated_at, d.deleted);
+      continue;
+    }
+
+    const auto local_it = local_map.find(d.remote_id);
+    if (d.deleted) {
+      if (local_it != local_map.end() && d.updated_at >= local_ts) {
+        if (thumbnail_->DeleteThumbnail(local_it->second.first) == 0) {
+          thumbnails_changed = true;
+        }
+        settings_.EraseRecentConnectionAlias(d.remote_id);
+        aliases_changed = true;
+        if (updated_gallery.HasAssignments(d.remote_id) && !updated_gallery.Contains(d.remote_id)) {
+          updated_gallery.Forget(d.remote_id);
+          workspace_changed = true;
+        }
+      }
+      account_sync_.RecordCloudDeviceTimestamp(active_key, d.remote_id, d.updated_at, true);
+      continue;
+    }
+
+    const bool missing_local = (local_it == local_map.end());
+    const bool cloud_newer = missing_local || d.updated_at > local_ts;
+    const HostPlatform cloud_platform = ParseHostPlatform(d.platform);
+
+    bool need_save_thumb = missing_local;
+    std::string pw_to_save;
+    bool preserve_pw = true;
+
+    if (missing_local) {
+      if (d.has_password && !d.password.empty()) {
+        pw_to_save = d.password;
+        preserve_pw = false;
+      }
+    } else {
+      const auto& local_rec = local_it->second.second;
+      if (cloud_newer) {
+        if (!d.host_name.empty() && d.host_name != local_rec.remote_host_name)
+          need_save_thumb = true;
+        if (cloud_platform != HostPlatform::Unknown && cloud_platform != local_rec.platform)
+          need_save_thumb = true;
+        if (d.has_password && !d.password.empty()) {
+          const auto local_pw = local_rec.remember_password
+                                    ? thumbnail_->LoadConnectionPassword(
+                                          d.remote_id, Thumbnail::ConnectionOrigin::Background)
+                                    : std::string{};
+          if (local_pw != d.password) {
+            pw_to_save = d.password;
+            preserve_pw = false;
+            need_save_thumb = true;
+          }
+        }
+      } else if (!local_rec.remember_password && d.has_password && !d.password.empty()) {
+        pw_to_save = d.password;
+        preserve_pw = false;
+        need_save_thumb = true;
+      }
+    }
+
+    if (need_save_thumb) {
+      const uint64_t gen = thumbnail_->RecordGeneration(d.remote_id);
+      const uint64_t rev = thumbnail_->PasswordRevision(d.remote_id);
+      if (thumbnail_->SaveToThumbnail(nullptr, 0, 0, d.remote_id, d.host_name, pw_to_save,
+                                      cloud_platform, nullptr, gen, rev, preserve_pw) == 0) {
+        thumbnails_changed = true;
+      }
+    }
+
+    // Merge alias
+    const std::string local_alias = settings_.GetRecentConnectionAlias(d.remote_id);
+    if (cloud_newer) {
+      if (d.alias != local_alias) {
+        if (d.alias.empty()) settings_.EraseRecentConnectionAlias(d.remote_id);
+        else settings_.SetRecentConnectionAlias(d.remote_id, d.alias);
+        aliases_changed = true;
+      }
+    } else if (local_alias.empty() && !d.alias.empty()) {
+      settings_.SetRecentConnectionAlias(d.remote_id, d.alias);
+      aliases_changed = true;
+    }
+
+    // Merge groups
+    std::vector<std::string> local_groups;
+    for (const auto& m : updated_gallery.members) {
+      if (m.id == d.remote_id && !m.group.empty()) local_groups.push_back(m.group);
+    }
+    if (cloud_newer || (local_groups.empty() && !d.groups.empty())) {
+      if (local_groups != d.groups) {
+        updated_gallery.SetGroups(d.remote_id, d.groups);
+        workspace_changed = true;
+      }
+    }
+
+    account_sync_.RecordCloudDeviceTimestamp(active_key, d.remote_id, d.updated_at, false);
+  }
+
+  account_sync_.UpdateHeartbeatOnline(active_key, heartbeat_map);
+  account_sync_.SaveState();
+
+  if (aliases_changed) settings_.SaveRecentConnectionAliases();
+  if (workspace_changed && updated_gallery.Save(ui_->gallery_path)) {
+    ui_->gallery = std::move(updated_gallery);
+    ui_->gallery_synced = {};
+  }
+  if (thumbnails_changed || aliases_changed || workspace_changed) {
+    ReloadRecentConnections();
+    ui_->recent_model_signature.clear();
+  }
+  applying_cloud_sync_ = false;
+  SyncMainWindow();
+  SyncGallery();
+}
+
+void GuiApplication::TickAccountSync() {
+  if (!ui_) return;
+  while (auto auth = account_sync_.PollAuthResult()) {
+    if (auth->is_logout) {
+      ui_->main->set_account_dialog_error("");
+      ui_->main->set_account_input_password("");
+      account_status_override_.clear();
+      account_status_is_error_ = false;
+      SyncMainWindow();
+      continue;
+    }
+    if (auth->ok) {
+      ui_->main->set_account_dialog_error("");
+      ui_->main->set_account_input_password("");
+      ui_->main->set_account_input_invite("");
+      ui_->main->set_account_dialog_open(false);
+      account_status_override_.clear();
+      account_status_is_error_ = false;
+      account_sync_initial_done_ = true;
+      TriggerAccountSyncNow();
+    } else {
+      const auto msg = AccountSyncErrorText(auth->error_code);
+      ui_->main->set_account_dialog_error(UiText(msg));
+      account_status_override_ = msg;
+      account_status_is_error_ = true;
+    }
+    SyncMainWindow();
+  }
+
+  while (auto sync = account_sync_.PollSyncResult()) {
+    if (sync->ok) {
+      account_status_override_.clear();
+      account_status_is_error_ = false;
+      ApplyAccountSyncResult(*sync);
+    } else {
+      account_status_override_ = AccountSyncErrorText(sync->error_code);
+      account_status_is_error_ = true;
+      if (sync->unauthorized) {
+        ui_->main->set_account_dialog_error(UiText(account_status_override_));
+      }
+      SyncMainWindow();
+    }
+  }
+
+  if (!account_sync_.IsLoggedIn() || account_sync_.IsBusy()) return;
+
+  const auto now = std::chrono::steady_clock::now();
+  const std::string local_id(client_id_);
+  const std::string local_pw(password_saved_);
+  const bool identity_changed =
+      gallery::Workspace::ValidId(local_id) &&
+      (local_id != last_synced_local_id_ || local_pw != last_synced_local_password_);
+
+  if (!account_sync_initial_done_) {
+    account_sync_initial_done_ = true;
+    TriggerAccountSyncNow();
+  } else if (identity_changed) {
+    TriggerAccountSyncNow();
+  } else if (account_sync_dirty_ && now >= account_sync_dirty_at_) {
+    TriggerAccountSyncNow();
+  } else if (now >= next_account_sync_at_) {
+    TriggerAccountSyncNow();
+  }
 }
 
 void GuiApplication::GalleryAction(const std::string& action,
@@ -11598,6 +12221,13 @@ void GuiApplication::RestoreWindowGeometry(bool before_show,
   request.client = {component->get_minimum_window_width(), component->get_minimum_window_height()};
   if (gallery_window && placement.wall_size)
     request.client = {placement.wall_size->width, placement.wall_size->height};
+  else if (!gallery_window) {
+    if (placement.connection_size)
+      request.client = {placement.connection_size->width, placement.connection_size->height};
+    else
+      request.client = {std::max(request.client.width, 880.0f),
+                        std::max(request.client.height, 640.0f)};
+  }
   if (saved && window_work_area::CanPosition(window)) {
     request.position = window_geometry::Point{saved->x, saved->y};
     if (placement.position_scale > 0 && std::isfinite(placement.position_scale))
@@ -12477,6 +13107,7 @@ void GuiApplication::SyncGallery() {
 }
 
 void GuiApplication::Cleanup() {
+  account_sync_.Shutdown();
   drain_keyboard_.reset();
   // Deactivate queued presentation work before sessions/renderers are released.
   // This covers every platform: the wakeup may be invoked from a decoder thread

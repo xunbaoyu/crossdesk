@@ -1011,6 +1011,12 @@ void SettingsManager::SetRecentConnectionAlias(const std::string &remote_id,
   }
 }
 
+std::string SettingsManager::GetRecentConnectionAlias(
+    const std::string &remote_id) const {
+  const auto it = recent_connection_aliases_.find(remote_id);
+  return it == recent_connection_aliases_.end() ? std::string{} : it->second;
+}
+
 void SettingsManager::EraseRecentConnectionAlias(const std::string &remote_id) {
   recent_connection_aliases_.erase(remote_id);
 }

@@ -45,6 +45,14 @@ export struct RecentConnection {
     platform: string,
 }
 
+export struct SidebarGroupItem {
+    name: string,
+    label: string,
+    count: int,
+    online-count: int,
+    custom: bool,
+}
+
 export struct ReleaseNoteBlock {
     content: styled-text,
     section-gap: bool,
@@ -539,12 +547,12 @@ export component MainWindow inherits Window {
     title: root.window-title;
     out property <string> window-title: root.gallery-mode ? "CrossDesk " + GalleryStrings.texts[54] : "CrossDesk";
     icon: @image-url("../../../resources/linux/crossdesk_256x256.png");
-    preferred-width: root.minimum-window-width;
-    preferred-height: root.minimum-window-height;
+    preferred-width: root.gallery-mode ? root.minimum-window-width : max(880px, root.minimum-window-width);
+    preferred-height: root.gallery-mode ? root.minimum-window-height : max(640px, root.minimum-window-height);
     min-width: root.minimum-window-width;
-    max-width: root.gallery-mode ? 16384px : root.minimum-window-width;
+    max-width: 16384px;
     min-height: root.minimum-window-height;
-    max-height: root.gallery-mode ? 16384px : root.minimum-window-height;
+    max-height: 16384px;
     no-frame: root.custom-titlebar;
     background: root.custom-titlebar ? transparent : UiTheme.surface;
     default-font-size: ImGuiFontStyle.base;
@@ -657,9 +665,10 @@ export component MainWindow inherits Window {
     in property <length> work-area-width: 16384px;
     in property <length> work-area-height: 16384px;
     in property <bool> scale-supported: true;
-    private property <length> canvas-width: 640px;
+    private property <length> sidebar-width: root.gallery-mode ? 0px : 196px;
+    private property <length> canvas-width: root.gallery-mode ? 640px : 760px;
     private property <length> canvas-height:
-        (root.gallery-mode ? 448px : 472px + config-notice.height) + root.titlebar-height;
+        (root.gallery-mode ? 448px : 520px + config-notice.height) + root.titlebar-height;
     private property <float> fit-scale: root.scale-supported
         ? clamp(min(root.work-area-width / root.canvas-width,
                     root.work-area-height / root.canvas-height), 0.5, 1) : 1;
@@ -772,7 +781,6 @@ export component MainWindow inherits Window {
         if root.copy-target == CopyTarget.password { root.copy-feedback = CopyFeedback.idle; }
     }
     public function set-connection-mode(lan: bool) {
-        recent-group-filter.close-menu();
         if root.lan-mode { root.ip-connection-draft = root.remote-id-input; }
         else { root.id-connection-draft = root.remote-id-input; }
         root.lan-mode = lan;
@@ -926,20 +934,49 @@ export component MainWindow inherits Window {
         }
     }
     changed recent-incoming => {
-        recent-group-filter.close-menu();
         root.recent-tooltip-visible = false;
         root.recent-tooltip-index = -1;
         root.recent-tooltip-id = "";
         recent-scroll.content-x = 0px;
     }
-    out property <length> recent-preview-width: max(1px, (recent-scroll.width - 24px) / 3);
+    out property <length> recent-preview-width: max(180px, (recent-scroll.width - 24px) / 3);
     out property <length> recent-preview-height: 80px;
     private property <length> recent-card-height: root.recent-preview-height + 53px;
     in property <[string]> recent-groups: [GalleryStrings.texts[57], GalleryStrings.texts[31]];
+    in property <[SidebarGroupItem]> sidebar-groups;
     in-out property <int> recent-group-index: 0;
     callback recent-group-selected(int);
+    in-out property <bool> recent-list-view: true;
+    callback recent-view-mode-changed(bool);
+    in-out property <int> recent-presence-filter: 0;
+    callback recent-presence-filter-changed(int);
+    in property <int> recent-total-count: 0;
+    in property <int> recent-online-count: 0;
+    in property <int> recent-offline-count: 0;
+    in property <string> active-server-label: "desk.skyyzf.xin:9090";
+    in-out property <bool> create-group-open: false;
+    in-out property <string> create-group-input: "";
+    in-out property <string> create-group-error: "";
+    callback create-group(string) -> bool;
+    in property <bool> account-logged-in: false;
+    in property <string> account-username: "";
+    in property <bool> account-busy: false;
+    in property <string> account-status-text: "";
+    in property <bool> account-error: false;
+    in property <string> account-last-sync: "";
+    in-out property <bool> account-dialog-open: false;
+    in-out property <bool> account-register-mode: false;
+    in-out property <string> account-input-username: "";
+    in-out property <string> account-input-password: "";
+    in-out property <string> account-input-invite: "";
+    in-out property <string> account-dialog-error: "";
+    in-out property <string> sync-server-url: "https://desk.skyyzf.xin/sync";
+    callback account-login(string, string, string);
+    callback account-register(string, string, string, string);
+    callback account-logout();
+    callback account-sync-now();
+    private property <bool> zh-locale: GalleryStrings.language == 0 || GalleryStrings.language == 3;
     public function reset-history-view() {
-        recent-group-filter.close-menu();
         recent-scroll.content-x = 0px;
         root.recent-tooltip-visible = false;
         root.recent-tooltip-id = "";
@@ -1272,7 +1309,7 @@ export component MainWindow inherits Window {
         && !root.update-dialog-visible && !root.messages-open
         && !root.confirm-registration && root.server-notice == "" && !root.update-confirm-open
         && !root.invite-dialog-open && !root.reset-password-open && !root.alias-open && root.password-device-id == ""
-        && !root.rename-group-open && !root.delete-open
+        && !root.rename-group-open && !root.create-group-open && !root.account-dialog-open && !root.delete-open
         && !root.disconnect-open
         && !root.device-group-open && !root.connection-dialog-open && !root.lan-open
         && !root.permission-dialog-open && !root.wayland-notice-open
@@ -1559,6 +1596,14 @@ export component MainWindow inherits Window {
                     if event.text == Key.Escape { root.cancel-settings(); root.settings-open = false; }
                     return accept;
                 }
+                if root.account-dialog-open {
+                    if event.text == Key.Escape && !root.account-busy { root.account-dialog-open = false; }
+                    return accept;
+                }
+                if root.create-group-open {
+                    if event.text == Key.Escape { root.create-group-open = false; }
+                    return accept;
+                }
                 return reject;
             }
         }
@@ -1581,11 +1626,225 @@ export component MainWindow inherits Window {
             z: 7;
         }
 
+        // Left sidebar: account sync card, group navigation with counts, and active server pill.
+        sidebar := Rectangle {
+            visible: !root.gallery-mode;
+            x: 0px; y: 0px;
+            width: root.sidebar-width;
+            height: parent.height - 28px;
+            background: UiTheme.surface;
+            z: 6;
+
+            SurfaceSeparator {
+                x: parent.width - 1px; y: 0px; width: 1px; height: parent.height;
+                vertical: true; outline-color: UiSurface.separator;
+            }
+
+            // Account sync card
+            FlatSurface {
+                x: 12px; y: 10px;
+                width: parent.width - 24px;
+                height: 76px;
+                background: WorkbenchStyle.field-surface;
+                border-radius: UiRadius.surface;
+                outline-color: UiSurface.edge;
+
+                if !root.account-logged-in: Rectangle {
+                    width: parent.width; height: parent.height;
+                    Text {
+                        x: 10px; y: 8px; width: parent.width - 20px; height: 18px;
+                        text: root.zh-locale ? "云端账号" : "Cloud Account";
+                        font-size: 13px; font-weight: 600; color: WorkbenchStyle.text;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    Text {
+                        x: 10px; y: 26px; width: parent.width - 20px; height: 16px;
+                        text: root.zh-locale ? "登录同步设备与分组" : "Sign in to sync devices";
+                        font-size: 11px; color: WorkbenchStyle.muted-text;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    WorkbenchButton {
+                        x: 10px; y: 45px; width: parent.width - 20px; height: 24px;
+                        primary: true;
+                        text: root.zh-locale ? "登录 / 注册" : "Sign in / Register";
+                        text-size: 11px;
+                        clicked => {
+                            root.account-dialog-error = "";
+                            root.account-register-mode = false;
+                            root.account-dialog-open = true;
+                        }
+                    }
+                }
+                if root.account-logged-in: Rectangle {
+                    width: parent.width; height: parent.height;
+                    Rectangle {
+                        x: 10px; y: 12px; width: 26px; height: 26px; border-radius: 13px;
+                        background: WorkbenchStyle.accent;
+                        Text {
+                            text: FontAwesomeIcons.user-secret;
+                            font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 12px;
+                            color: white; horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                    Text {
+                        x: 42px; y: 10px; width: parent.width - 78px; height: 18px;
+                        text: root.account-username;
+                        font-size: 13px; font-weight: 600; color: WorkbenchStyle.text;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    Rectangle {
+                        x: 42px; y: 30px; width: 6px; height: 6px; border-radius: 3px;
+                        background: root.account-error ? #d65252 : root.account-busy ? #d6932b : WorkbenchStyle.success;
+                    }
+                    Text {
+                        x: 52px; y: 25px; width: parent.width - 88px; height: 16px;
+                        text: root.account-status-text != "" ? root.account-status-text
+                            : (root.zh-locale ? "云端已同步" : "Synced");
+                        font-size: 10px;
+                        color: root.account-error ? UiTheme.error-text(#be3d42) : WorkbenchStyle.muted-text;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    WorkbenchButton {
+                        x: parent.width - 32px; y: 11px; width: 24px; height: 24px;
+                        quiet: true;
+                        icon: FontAwesomeIcons.rotate;
+                        tooltip: root.zh-locale ? "立即同步" : "Sync now";
+                        enabled: !root.account-busy;
+                        clicked => { root.account-sync-now(); }
+                    }
+                    WorkbenchButton {
+                        x: 10px; y: 47px; width: parent.width - 20px; height: 22px;
+                        text: root.zh-locale ? "账号与同步管理" : "Account & Sync";
+                        text-size: 11px;
+                        clicked => {
+                            root.account-dialog-error = "";
+                            root.account-dialog-open = true;
+                        }
+                    }
+                }
+            }
+
+            // Groups header + add button
+            Text {
+                x: 14px; y: 98px; width: parent.width - 52px; height: 22px;
+                text: root.zh-locale ? "设备分组" : "Device Groups";
+                font-size: 11px; font-weight: 600; color: WorkbenchStyle.muted-text;
+                vertical-alignment: center; overflow: elide;
+            }
+            WorkbenchButton {
+                x: parent.width - 34px; y: 97px; width: 22px; height: 22px;
+                quiet: true;
+                text: "+"; text-size: 15px;
+                tooltip: root.zh-locale ? "新建分组" : "New group";
+                clicked => {
+                    root.create-group-input = "";
+                    root.create-group-error = "";
+                    root.create-group-open = true;
+                }
+            }
+
+            // Groups navigation list
+            sidebar-group-scroll := ScrollView {
+                x: 8px; y: 124px;
+                width: parent.width - 16px;
+                height: max(40px, parent.height - 172px);
+                content-width: self.visible-width;
+                content-height: sidebar-group-col.preferred-height;
+                horizontal-scrollbar-policy: always-off;
+                vertical-scrollbar-policy: as-needed;
+
+                sidebar-group-col := VerticalLayout {
+                    width: sidebar-group-scroll.content-width;
+                    padding: 2px; spacing: 3px;
+                    for grp[idx] in root.sidebar-groups: VerticalLayout {
+                        spacing: 3px;
+                        if idx == 2: SurfaceSeparator {
+                            height: 1px; outline-color: UiSurface.separator;
+                        }
+                        grp-row := Rectangle {
+                            private property <bool> active: !root.recent-incoming && root.recent-group-index == idx;
+                            height: 32px;
+                            border-radius: UiRadius.control;
+                            background: self.active ? ControlStyle.selected
+                                : grp-touch.pressed ? ControlStyle.pressed
+                                : grp-touch.has-hover ? ControlStyle.hover : transparent;
+                            animate background { duration: 100ms; easing: ease-out; }
+                            grp-touch := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    if root.recent-incoming { root.select-history-direction(false); }
+                                    root.recent-group-index = idx;
+                                    root.recent-group-selected(idx);
+                                }
+                            }
+                            Text {
+                                x: 10px;
+                                width: parent.width - (grp.custom && grp-row.active ? 62px : 52px);
+                                height: parent.height;
+                                text: grp.label;
+                                font-size: 12px;
+                                font-weight: grp-row.active ? 600 : 500;
+                                color: grp-row.active ? ControlStyle.selected-text : WorkbenchStyle.text;
+                                vertical-alignment: center; overflow: elide;
+                            }
+                            if !(grp.custom && grp-row.active): Text {
+                                x: parent.width - 42px; width: 34px; height: parent.height;
+                                text: grp.count > 0 && grp.online-count > 0
+                                    ? grp.online-count + "/" + grp.count
+                                    : "" + grp.count;
+                                font-size: 11px;
+                                font-weight: grp-row.active ? 600 : 400;
+                                color: grp-row.active ? ControlStyle.selected-text : WorkbenchStyle.muted-text;
+                                horizontal-alignment: right; vertical-alignment: center;
+                            }
+                            if grp.custom && grp-row.active: IconButton {
+                                x: parent.width - 50px; y: 4px; width: 24px; height: 24px;
+                                icon: FontAwesomeIcons.pen; icon-size: 10px;
+                                hover-background: ControlStyle.selected-pressed;
+                                clicked => { root.open-rename-group(grp.name); }
+                            }
+                            if grp.custom && grp-row.active: IconButton {
+                                x: parent.width - 26px; y: 4px; width: 24px; height: 24px;
+                                icon: FontAwesomeIcons.trash-can; icon-size: 10px; danger: true;
+                                clicked => { root.confirm-delete-group(grp.name); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Active signaling server indicator at bottom of sidebar
+            FlatSurface {
+                x: 12px; y: parent.height - 38px;
+                width: parent.width - 24px; height: 28px;
+                border-radius: UiRadius.control;
+                background: server-pill-touch.has-hover ? ControlStyle.hover : WorkbenchStyle.field-surface;
+                outline-color: UiSurface.edge;
+                Rectangle {
+                    x: 9px; y: 11px; width: 6px; height: 6px; border-radius: 3px;
+                    background: root.signal-connected ? WorkbenchStyle.success : #d6932b;
+                }
+                Text {
+                    x: 20px; width: parent.width - 28px; height: parent.height;
+                    text: root.active-server-label;
+                    font-size: 10px; color: WorkbenchStyle.muted-text;
+                    vertical-alignment: center; overflow: elide;
+                }
+                server-pill-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.settings-open = true;
+                        root.self-host-settings-open = true;
+                    }
+                }
+            }
+        }
+
         // A compact application toolbar keeps global actions outside device cards.
         // Center the 28px buttons above the cards with 6px of space on each side.
         connection-mode-switch := ModeSwitch {
             visible: !root.gallery-mode && root.ip-direct-enabled && !root.id-connections-blocked;
-            x: 20px; y: 6px;
+            x: root.sidebar-width + 16px; y: 6px;
             width: min(self.label-width, (controlled-button.visible ? controlled-button.x : menu-button.x)
                 - self.x - open-gallery-button.width - 16px);
             enabled: !root.connection-pending && !root.lan-connecting;
@@ -1599,7 +1858,7 @@ export component MainWindow inherits Window {
         }
         open-gallery-button := WorkbenchButton {
             visible: !root.gallery-mode;
-            x: connection-mode-switch.visible ? connection-mode-switch.x + connection-mode-switch.width + 8px : 20px;
+            x: connection-mode-switch.visible ? connection-mode-switch.x + connection-mode-switch.width + 8px : root.sidebar-width + 16px;
             y: connection-mode-switch.y;
             width: 80px; height: 28px;
             normal-background: UiTheme.surface;
@@ -1677,18 +1936,22 @@ export component MainWindow inherits Window {
         }
 
         Rectangle {
-            y: 0px; height: parent.height - 28px; visible: !root.gallery-mode;
+            x: root.sidebar-width;
+            y: 0px;
+            width: parent.width - root.sidebar-width;
+            height: parent.height - 28px;
+            visible: !root.gallery-mode;
         // Two balanced cards keep identity and connection actions distinct.
         Rectangle {
-            x: 20px; y: 40px; width: parent.width - 40px; height: 208px;
+            x: 16px; y: 40px; width: parent.width - 32px; height: 186px;
             // Button tooltips extend below these cards into the recent section.
             z: 1;
             local-card := WorkbenchCard {
                 x: 0px; y: 0px;
-                width: (parent.width - 16px) / 2; height: parent.height;
-                Text { x: 16px; y: 14px; width: parent.width - 32px; height: 24px; overflow: elide; text: UiStrings.local-desktop; font-size: 16px; font-weight: 600; color: WorkbenchStyle.text; }
-                Text { x: 16px; y: 38px; width: parent.width - 32px; height: 29px; wrap: word-wrap; text: root.lan-mode ? GalleryStrings.texts[69] : GalleryStrings.texts[70]; font-size: 11px; color: WorkbenchStyle.muted-text; overflow: elide; }
-                local-address-label := Text { x: 16px; y: 68px; height: 18px; text: root.lan-mode ? GalleryStrings.texts[71] : UiStrings.local-id; font-size: 12px; color: WorkbenchStyle.muted-text; vertical-alignment: top; }
+                width: (parent.width - 14px) / 2; height: parent.height;
+                Text { x: 14px; y: 10px; width: parent.width - 28px; height: 22px; overflow: elide; text: UiStrings.local-desktop; font-size: 15px; font-weight: 600; color: WorkbenchStyle.text; }
+                Text { x: 14px; y: 31px; width: parent.width - 28px; height: 20px; wrap: word-wrap; text: root.lan-mode ? GalleryStrings.texts[69] : GalleryStrings.texts[70]; font-size: 11px; color: WorkbenchStyle.muted-text; overflow: elide; }
+                local-address-label := Text { x: 14px; y: 56px; height: 18px; text: root.lan-mode ? GalleryStrings.texts[71] : UiStrings.local-id; font-size: 12px; color: WorkbenchStyle.muted-text; vertical-alignment: top; }
                 lan-switch-ip-metrics := Text {
                     visible: false; accessible-role: none;
                     text: GalleryStrings.texts[72];
@@ -1732,7 +1995,7 @@ export component MainWindow inherits Window {
                     }
                 }
                 local-address-field := FlatSurface {
-                    x: 16px; y: 90px; width: parent.width - 32px; height: 40px;
+                    x: 14px; y: 76px; width: parent.width - 28px; height: 36px;
                     // Reserve five port digits. Long IPv6 addresses elide at a
                     // readable size; the picker and Copy retain the full value.
                     private property <float> lan-font-scale: max(0.75, min(1,
@@ -1942,7 +2205,7 @@ export component MainWindow inherits Window {
                     }
                 }
                 FlatSurface {
-                    x: local-address-field.x; y: 158px;
+                    x: local-address-field.x; y: 140px;
                     width: local-address-field.width; height: local-address-field.height;
                     background: ControlStyle.input-surface; border-radius: UiRadius.control;
                     outline-color: UiSurface.edge;
@@ -1994,11 +2257,11 @@ export component MainWindow inherits Window {
                 }
             }
             WorkbenchCard {
-                x: local-card.width + 16px; y: 0px; width: local-card.width; height: parent.height;
-                Text { x: 16px; y: 14px; width: parent.width - 32px; height: 24px; overflow: elide; text: UiStrings.remote-desktop; font-size: 16px; font-weight: 600; color: WorkbenchStyle.text; }
-                Text { x: 16px; y: 38px; width: parent.width - 32px; height: 29px; wrap: word-wrap; text: root.lan-mode ? GalleryStrings.texts[235] : GalleryStrings.texts[84]; font-size: 11px; color: WorkbenchStyle.muted-text; overflow: elide; }
+                x: local-card.width + 14px; y: 0px; width: local-card.width; height: parent.height;
+                Text { x: 14px; y: 10px; width: parent.width - 28px; height: 22px; overflow: elide; text: UiStrings.remote-desktop; font-size: 15px; font-weight: 600; color: WorkbenchStyle.text; }
+                Text { x: 14px; y: 31px; width: parent.width - 28px; height: 20px; wrap: word-wrap; text: root.lan-mode ? GalleryStrings.texts[235] : GalleryStrings.texts[84]; font-size: 11px; color: WorkbenchStyle.muted-text; overflow: elide; }
                 HorizontalLayout {
-                    x: 16px; y: 65px; width: parent.width - 32px; height: 23px; spacing: 6px;
+                    x: 14px; y: 53px; width: parent.width - 28px; height: 21px; spacing: 6px;
                     Text {
                         horizontal-stretch: 1; min-width: 0px; vertical-alignment: center;
                         text: root.lan-mode ? GalleryStrings.texts[234] : UiStrings.remote-id;
@@ -2031,7 +2294,7 @@ export component MainWindow inherits Window {
                     }
                 }
                 FlatSurface {
-                    x: 16px; y: 90px; width: parent.width - 32px; height: 40px;
+                    x: 14px; y: 76px; width: parent.width - 28px; height: 36px;
                     background: remote-id-editor.has-focus ? ControlStyle.input-focused : ControlStyle.input-surface;
                     border-radius: UiRadius.control;
                     outline-color: root.connection-input-error != "" ? UiSurface.error : remote-id-editor.has-focus ? UiSurface.focus : UiSurface.edge;
@@ -2064,13 +2327,13 @@ export component MainWindow inherits Window {
                     }
                 }
                 Text {
-                    x: 16px; y: 133px; width: parent.width - 32px; height: 24px;
+                    x: 14px; y: 115px; width: parent.width - 28px; height: 22px;
                     text: root.connection-input-error != "" ? root.connection-input-error
                         : root.lan-mode ? GalleryStrings.texts[87] : "";
                     font-size: 11px; color: root.connection-input-error != "" ? UiTheme.error-text(#be3d42) : WorkbenchStyle.muted-text; wrap: word-wrap;
                 }
                 WorkbenchButton {
-                    x: 16px; y: 158px; width: parent.width - 32px; height: 36px;
+                    x: 14px; y: 140px; width: parent.width - 28px; height: 36px;
                     primary: true;
                     text: root.connection-pending || root.lan-connecting ? GalleryStrings.texts[56] : UiStrings.connect;
                     enabled: !root.connection-pending && !root.lan-connecting;
@@ -2079,14 +2342,15 @@ export component MainWindow inherits Window {
             }
         }
 
-        // Recent connections: previews, presence badges, and separate primary/overflow actions.
+        // Recent connections: vertical compact list (default) and card view toggle.
         recent-panel := TouchArea {
-            y: 254px;
+            y: 232px;
+            width: parent.width;
             height: parent.height - self.y;
             // This observer survives model resets that destroy hovered cards
             // before their has-hover changed handler can dismiss the details.
             private property <length> cards-top: recent-list.y + recent-scroll.y + recent-scroll.content-y;
-            private property <bool> card-hovered: root.window-active && self.has-hover
+            private property <bool> card-hovered: !root.recent-list-view && root.window-active && self.has-hover
                 && root.recent-tooltip-index >= 0
                 && root.recent-tooltip-index < root.recent-connections.length
                 && root.recent-connections[root.recent-tooltip-index].remote-id == root.recent-tooltip-id
@@ -2101,15 +2365,17 @@ export component MainWindow inherits Window {
             }
 
             recent-heading := Text {
-                x: 20px; y: 0px; height: 32px;
-                width: min(self.preferred-width, recent-group-filter.x - history-switch.width - self.x - 24px);
-                text: UiStrings.recent-connections; font-size: 15px; font-weight: 600;
+                x: 16px; y: 0px; height: 30px;
+                width: min(self.preferred-width, view-toggle.x - history-switch.width - self.x - 24px);
+                text: !root.recent-incoming && root.recent-group-index >= 0 && root.recent-group-index < root.sidebar-groups.length
+                    ? root.sidebar-groups[root.recent-group-index].label : UiStrings.recent-connections;
+                font-size: 15px; font-weight: 600;
                 color: WorkbenchStyle.text; vertical-alignment: center; overflow: elide;
             }
             history-switch := ModeSwitch {
-                x: recent-heading.x + recent-heading.width + 12px;
+                x: recent-heading.x + recent-heading.width + 10px;
                 y: (recent-heading.height - self.height) / 2;
-                width: min(max(174px, self.label-width), recent-group-filter.x - 134px);
+                width: min(max(168px, self.label-width), max(120px, view-toggle.x - self.x - 10px));
                 checked: root.recent-incoming;
                 left-label: GalleryStrings.texts[245];
                 right-label: GalleryStrings.texts[242];
@@ -2117,59 +2383,336 @@ export component MainWindow inherits Window {
                 z: 1;
                 toggled(incoming) => { root.select-history-direction(incoming); }
             }
-            recent-group-filter := GroupFilter {
-                visible: !root.recent-incoming;
-                x: parent.width - self.width - 20px; y: 0px;
-                width: 155px; height: 32px;
-                normal-background: UiTheme.surface;
-                normal-outline-color: UiSurface.edge;
-                hover-outline-color: UiSurface.hover;
-                focus-outline-color: WorkbenchStyle.accent;
-                model: root.recent-groups;
-                rename-label: GalleryStrings.texts[220];
-                rename-requested(name) => { root.open-rename-group(name); }
-                delete-label: GalleryStrings.texts[217];
-                delete-requested(name) => { root.confirm-delete-group(name); }
-                current-index <=> root.recent-group-index;
-                selected(index) => { root.recent-group-selected(index); }
+            // List / Card view toggle
+            view-toggle := FlatSurface {
+                x: parent.width - self.width - 16px; y: 1px;
+                width: 62px; height: 28px;
+                background: UiTheme.surface;
+                outline-color: UiSurface.edge;
+                border-radius: UiRadius.control;
+                Rectangle {
+                    x: 2px; y: 2px; width: 28px; height: 24px;
+                    border-radius: UiRadius.control;
+                    background: root.recent-list-view ? ControlStyle.selected : list-btn-touch.has-hover ? ControlStyle.hover : transparent;
+                    Image {
+                        x: 6px; y: 4px; width: 16px; height: 16px;
+                        source: @image-url("icons/view-list.svg");
+                        colorize: root.recent-list-view ? ControlStyle.selected-text : ControlStyle.icon;
+                    }
+                    list-btn-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if !root.recent-list-view {
+                                root.recent-list-view = true;
+                                root.recent-tooltip-visible = false;
+                                root.recent-view-mode-changed(true);
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    x: 32px; y: 2px; width: 28px; height: 24px;
+                    border-radius: UiRadius.control;
+                    background: !root.recent-list-view ? ControlStyle.selected : card-btn-touch.has-hover ? ControlStyle.hover : transparent;
+                    Image {
+                        x: 6px; y: 4px; width: 16px; height: 16px;
+                        source: @image-url("icons/view-grid.svg");
+                        colorize: !root.recent-list-view ? ControlStyle.selected-text : ControlStyle.icon;
+                    }
+                    card-btn-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if root.recent-list-view {
+                                root.recent-list-view = false;
+                                root.recent-view-mode-changed(false);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Online / Offline filter capsules (reference style)
+            if !root.recent-incoming: HorizontalLayout {
+                x: 16px; y: 34px; width: parent.width - 32px; height: 26px;
+                spacing: 8px; alignment: start;
+                for pill in [
+                    {id: 0, label: (root.zh-locale ? "全部 " : "All ") + root.recent-total-count},
+                    {id: 1, label: UiStrings.online + " " + root.recent-online-count},
+                    {id: 2, label: UiStrings.offline + " " + root.recent-offline-count},
+                ]: Rectangle {
+                    private property <bool> selected: root.recent-presence-filter == pill.id;
+                    width: pill-label.preferred-width + (pill.id == 1 ? 30px : 22px);
+                    height: 24px;
+                    border-radius: 12px;
+                    background: self.selected
+                        ? UiTheme.pick(#1e293b, #3567db)
+                        : pill-touch.has-hover ? ControlStyle.hover : UiTheme.pick(#eef1f5, #2c2f36);
+                    animate background { duration: 100ms; }
+                    if pill.id == 1: Rectangle {
+                        x: 10px; y: 9px; width: 6px; height: 6px; border-radius: 3px;
+                        background: WorkbenchStyle.success;
+                    }
+                    pill-label := Text {
+                        x: pill.id == 1 ? 20px : 11px;
+                        width: self.preferred-width; height: parent.height;
+                        text: pill.label;
+                        font-size: 11px;
+                        font-weight: parent.selected ? 600 : 500;
+                        color: parent.selected ? white : WorkbenchStyle.text;
+                        vertical-alignment: center;
+                    }
+                    pill-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if root.recent-presence-filter != pill.id {
+                                root.recent-presence-filter = pill.id;
+                                root.recent-presence-filter-changed(pill.id);
+                            }
+                        }
+                    }
+                }
             }
 
             recent-list := FlatSurface {
-                x: 20px;
-                y: 34px;
-                width: parent.width - 40px;
-                height: root.recent-card-height + 18px;
-                // A light flat surface groups the cards and their scrollbar.
-                background: root.recent-connections.length > 0 ? WorkbenchStyle.field-surface : transparent;
+                x: 16px;
+                y: root.recent-incoming ? 34px : 64px;
+                width: parent.width - 32px;
+                height: max(120px, parent.height - self.y - 8px);
+                background: root.recent-connections.length > 0 ? UiTheme.surface : transparent;
                 outline-enabled: root.recent-connections.length > 0;
                 outline-color: UiSurface.edge;
                 border-radius: UiRadius.surface;
                 clip: true;
 
                 if root.recent-connections.length == 0: WorkbenchCard {
-                    x: 0px; y: 6px; width: parent.width; height: 124px;
+                    x: 0px; y: 4px; width: parent.width; height: 116px;
                     Rectangle {
-                        x: 20px; y: 38px; width: 48px; height: 48px;
+                        x: 20px; y: 34px; width: 48px; height: 48px;
                         background: UiTheme.neutral-fill(#f0f4fb); border-radius: UiRadius.surface;
                         Text { text: FontAwesomeIcons.display; font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 20px; color: UiTheme.pick(#8297b9, #989ca2); horizontal-alignment: center; vertical-alignment: center; }
                     }
                     Text {
-                        x: 84px; y: 36px; width: parent.width - 104px; height: 24px;
+                        x: 84px; y: 32px; width: parent.width - 104px; height: 24px;
                         text: root.recent-incoming ? GalleryStrings.texts[246]
+                            : root.recent-presence-filter == 1 ? (root.zh-locale ? "当前分组暂无在线设备" : "No online devices in this group")
+                            : root.recent-presence-filter == 2 ? (root.zh-locale ? "当前分组暂无离线设备" : "No offline devices in this group")
                             : root.recent-group-index != 0 ? GalleryStrings.texts[90]
                             : root.lan-mode ? GalleryStrings.texts[88] : GalleryStrings.texts[89];
                         color: WorkbenchStyle.text; font-size: 14px; font-weight: 600;
                     }
                     Text {
-                        x: 84px; y: 68px; width: parent.width - 104px; height: 20px;
+                        x: 84px; y: 62px; width: parent.width - 104px; height: 20px;
                         text: root.recent-incoming ? GalleryStrings.texts[244]
                             : root.recent-group-index != 0 ? GalleryStrings.texts[93]
                             : root.lan-mode ? GalleryStrings.texts[91] : GalleryStrings.texts[92];
                         color: WorkbenchStyle.muted-text; font-size: 12px;
                     }
                 }
+
+                // Compact vertical list view (default)
+                list-scroll := ScrollView {
+                    visible: root.recent-connections.length > 0 && root.recent-list-view;
+                    x: 4px; y: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height - 8px;
+                    content-width: self.visible-width;
+                    content-height: list-rows-col.preferred-height;
+                    horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: as-needed;
+
+                    list-rows-col := VerticalLayout {
+                        width: list-scroll.content-width;
+                        padding: 4px; spacing: 3px;
+                        for connection[index] in root.recent-connections: list-row := Rectangle {
+                            private property <bool> available: connection.lan || connection.online || connection.connected;
+                            private property <string> source: connection.incoming ? connection.source
+                                : connection.lan ? connection.endpoint : connection.remote-id;
+                            private property <bool> has-distinct-host: connection.host-name != "" && connection.host-name != connection.display-name;
+                            height: 54px;
+                            border-radius: UiRadius.control;
+                            background: row-touch.pressed ? UiTheme.pick(#d8e9ff, #2d405e)
+                                : row-touch.has-hover || row-menu.menu-open ? UiTheme.pick(#eaf3ff, #25344b)
+                                : transparent;
+                            animate background { duration: 90ms; }
+
+                            row-touch := TouchArea {
+                                mouse-cursor: connection.incoming || self.over-controls ? default : pointer;
+                                private property <bool> over-controls: self.mouse-x >= row-controls.x - 4px;
+                                clicked => {
+                                    if !connection.incoming && !self.over-controls {
+                                        root.copy-feedback = CopyFeedback.idle;
+                                        root.recent-connect(connection.remote-id);
+                                    }
+                                }
+                            }
+
+                            // OS Icon
+                            Image {
+                                x: 12px; y: 15px; width: 24px; height: 24px;
+                                source: connection.platform == "windows" ? @image-url("icons/os-windows.svg")
+                                    : connection.platform == "macos" ? @image-url("icons/os-macos.svg")
+                                    : connection.platform == "linux" ? @image-url("icons/os-linux.svg")
+                                    : @image-url("icons/os-unknown.svg");
+                                colorize: list-row.available || connection.incoming
+                                    ? UiTheme.pick(#1e293b, #e2e8f0) : WorkbenchStyle.muted-text;
+                            }
+
+                            // Row Line 1: Display name + Hostname + Group tags
+                            HorizontalLayout {
+                                x: 48px; y: 7px;
+                                width: max(60px, row-controls.x - 56px); height: 20px;
+                                spacing: 8px; alignment: start;
+                                Text {
+                                    text: connection.display-name;
+                                    font-size: 13px; font-weight: 600;
+                                    color: WorkbenchStyle.text;
+                                    vertical-alignment: center; overflow: elide;
+                                }
+                                if list-row.has-distinct-host: Text {
+                                    text: connection.host-name;
+                                    font-size: 11px; color: WorkbenchStyle.muted-text;
+                                    vertical-alignment: center; overflow: elide;
+                                }
+                                if connection.group-names != "": Rectangle {
+                                    width: min(120px, grp-tag.preferred-width + 12px); height: 18px;
+                                    border-radius: 4px;
+                                    background: UiTheme.pick(#eef2f7, #323640);
+                                    grp-tag := Text {
+                                        x: 6px; width: parent.width - 12px; height: parent.height;
+                                        text: connection.group-names;
+                                        font-size: 10px; color: WorkbenchStyle.muted-text;
+                                        vertical-alignment: center; overflow: elide;
+                                    }
+                                }
+                            }
+
+                            // Row Line 2: Presence badge + Remote ID / Endpoint
+                            HorizontalLayout {
+                                x: 48px; y: 30px;
+                                width: max(60px, row-controls.x - 56px); height: 18px;
+                                spacing: 8px; alignment: start;
+                                if !connection.incoming: Rectangle {
+                                    width: row-badge-text.preferred-width + 12px; height: 17px;
+                                    border-radius: 4px;
+                                    background: list-row.available
+                                        ? UiTheme.success-fill(#e6f7ee)
+                                        : UiTheme.pick(#eef1f5, #32353d);
+                                    row-badge-text := Text {
+                                        x: 6px; width: self.preferred-width; height: parent.height;
+                                        text: connection.lan ? "LAN" : list-row.available ? UiStrings.online : UiStrings.offline;
+                                        font-size: 10px; font-weight: 600;
+                                        color: list-row.available ? WorkbenchStyle.success : WorkbenchStyle.muted-text;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                                Text {
+                                    text: list-row.source;
+                                    font-size: 11px; color: WorkbenchStyle.muted-text;
+                                    vertical-alignment: center; overflow: elide;
+                                }
+                                if connection.incoming && connection.last-connected != "": Text {
+                                    text: "· " + connection.last-connected;
+                                    font-size: 11px; color: WorkbenchStyle.muted-text;
+                                    vertical-alignment: center; overflow: elide;
+                                }
+                            }
+
+                            // Right Quick Actions: View Only, Connect/Disconnect, More (...)
+                            row-controls := HorizontalLayout {
+                                x: parent.width - self.width - 10px;
+                                y: 15px; height: 24px;
+                                width: connection.incoming ? 30px : 106px;
+                                spacing: 6px; alignment: end;
+                                if !connection.incoming: RecentActionButton {
+                                    soft: true;
+                                    normal-background: UiTheme.pick(#eff3f8, ControlStyle.surface);
+                                    hover-background: UiTheme.pick(#e2e9f2, ControlStyle.hover);
+                                    pressed-background: UiTheme.pick(#d2ddea, ControlStyle.pressed);
+                                    icon-image: @image-url("icons/monitor-play.svg");
+                                    tooltip: UiStrings.view-only;
+                                    clicked => {
+                                        root.copy-feedback = CopyFeedback.idle;
+                                        root.recent-view-only(connection.remote-id);
+                                    }
+                                }
+                                if !connection.incoming: RecentActionButton {
+                                    primary: !connection.connected;
+                                    destructive: connection.connected;
+                                    icon-image: connection.connected ? @image-url("icons/close-white.svg") : @image-url("icons/arrow-right-white.svg");
+                                    tooltip: connection.connected ? GalleryStrings.texts[96] : UiStrings.connect;
+                                    clicked => {
+                                        root.copy-feedback = CopyFeedback.idle;
+                                        if connection.connected {
+                                            root.disconnect-remote-id = connection.remote-id;
+                                            root.disconnect-device-name = connection.display-name;
+                                            root.disconnect-open = true;
+                                        } else {
+                                            root.recent-connect(connection.remote-id);
+                                        }
+                                    }
+                                }
+                                row-menu := GalleryMenuButton {
+                                    width: 30px; height: 24px;
+                                    compact-trigger: true;
+                                    compact-menu: true;
+                                    enabled: !root.gallery-mode;
+                                    text: GalleryStrings.texts[94];
+                                    menu-width: connection.incoming ? (root.compact-language ? 116px : 156px) : (root.compact-language ? 142px : 250px);
+                                    private property <[GalleryMenuItem]> incoming-actions: [
+                                        {label: GalleryStrings.texts[35], enabled: true},
+                                        {label: GalleryStrings.texts[95], enabled: true},
+                                    ];
+                                    private property <[GalleryMenuItem]> outgoing-actions: [
+                                        {label: GalleryStrings.texts[35], enabled: true},
+                                        {label: GalleryStrings.texts[30], enabled: true},
+                                        {label: GalleryStrings.texts[251], enabled: true},
+                                        {label: GalleryStrings.texts[252],
+                                         enabled: connection.platform == "windows" || connection.platform == "linux" || connection.platform == "unknown",
+                                         disabled-reason: connection.platform == "macos" ? GalleryStrings.texts[255] : GalleryStrings.texts[256]},
+                                        {label: GalleryStrings.texts[313], enabled: true},
+                                        {label: GalleryStrings.texts[95], enabled: true},
+                                    ];
+                                    items: connection.incoming ? self.incoming-actions : self.outgoing-actions;
+                                    item-icons: [FontAwesomeIcons.pen,
+                                        connection.incoming ? FontAwesomeIcons.trash-can : FontAwesomeIcons.tags,
+                                        FontAwesomeIcons.key, FontAwesomeIcons.lock, FontAwesomeIcons.signal, FontAwesomeIcons.trash-can];
+                                    destructive-index: connection.incoming ? 1 : 5;
+                                    opened => { root.recent-tooltip-visible = false; root.copy-feedback = CopyFeedback.idle; }
+                                    selected(action) => {
+                                        root.copy-feedback = CopyFeedback.idle;
+                                        if action == 0 {
+                                            root.alias-remote-id = connection.remote-id;
+                                            root.alias-input = connection.display-name;
+                                            root.alias-open = true;
+                                        } else if action == self.destructive-index {
+                                            root.delete-remote-id = connection.remote-id;
+                                            root.delete-from-gallery = false;
+                                            root.delete-open = true;
+                                        } else if (action == 2 || action == 3) && !connection.incoming {
+                                            root.edit-lock-password = action == 3;
+                                            root.edit-windows-lock = action == 3 && connection.platform == "windows";
+                                            root.password-device-name = connection.display-name;
+                                            root.password-device-id = connection.remote-id;
+                                        } else if action == 4 && !connection.incoming {
+                                            WakeUi.action("open", connection.remote-id);
+                                        } else if action == 1 && !connection.incoming {
+                                            root.open-device-groups(connection.remote-id, connection.display-name, connection.endpoint);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            height: 26px;
+                            text: root.zh-locale ? "- 到底了 -" : "- End of list -";
+                            font-size: 11px; color: WorkbenchStyle.muted-text;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                }
+
                 recent-scroll := ScrollView {
-                    visible: root.recent-connections.length > 0;
+                    visible: root.recent-connections.length > 0 && !root.recent-list-view;
                     x: 6px; y: 5px;
                     width: parent.width - 12px;
                     height: parent.height - 6px;
@@ -2672,7 +3215,7 @@ export component MainWindow inherits Window {
         private property <bool> has-host-name: self.host-name != "" && self.host-name != self.device-name;
         private property <color> status-color: self.online ? WorkbenchStyle.success : WorkbenchStyle.muted;
         private property <length> label-width: max(tooltip-id.label-text-width, tooltip-detail-label.preferred-width);
-        private property <length> pointer-x: root.gallery-mode ? gallery.x + gallery.device-tooltip-x : recent-panel.x + recent-panel.mouse-x;
+        private property <length> pointer-x: root.gallery-mode ? gallery.x + gallery.device-tooltip-x : root.sidebar-width + recent-panel.x + recent-panel.mouse-x;
         private property <length> pointer-y: root.gallery-mode ? gallery.y + gallery.device-tooltip-y : recent-panel.y + recent-panel.mouse-y;
         // Keep the whole row of recent connection buttons clear, even for the last card at the window edge.
         private property <length> bottom-limit: root.gallery-mode ? parent.height - 8px
@@ -3110,6 +3653,248 @@ export component MainWindow inherits Window {
                     alignment: center; spacing: 8px;
                     PrimaryButton { text: UiStrings.ok; clicked => { root.recent-edit-alias(root.alias-remote-id, root.alias-input); root.alias-open = false; } }
                     SecondaryButton { text: UiStrings.cancel; clicked => { root.alias-open = false; } }
+                }
+            }
+        }
+    }
+
+    // Create new group modal.
+    if root.create-group-open: Rectangle {
+        background: UiTheme.scrim(#00000042);
+        z: 41;
+        TouchArea { clicked => { focus-sink.focus(); } }
+        DialogSurface {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 320px;
+            height: root.create-group-error != "" ? 186px : 162px;
+            VerticalLayout {
+                padding: 20px; spacing: 12px;
+                Text {
+                    text: root.zh-locale ? "新建设备分组" : "New Device Group";
+                    font-size: 15px; font-weight: 600; color: WorkbenchStyle.text;
+                }
+                RoundedLineEdit {
+                    height: 30px;
+                    normal-outline-color: UiSurface.edge;
+                    placeholder-text: root.zh-locale ? "输入分组名称" : "Enter group name";
+                    text <=> root.create-group-input;
+                    accepted => {
+                        if root.create-group(root.create-group-input) {
+                            root.create-group-open = false;
+                        }
+                    }
+                }
+                if root.create-group-error != "": Text {
+                    text: root.create-group-error;
+                    font-size: 11px; color: UiTheme.error-text(#be3d42); wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end; spacing: 8px;
+                    SecondaryButton { text: UiStrings.cancel; clicked => { root.create-group-open = false; } }
+                    PrimaryButton {
+                        text: UiStrings.ok;
+                        clicked => {
+                            if root.create-group(root.create-group-input) {
+                                root.create-group-open = false;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Account login / register / sync management modal.
+    if root.account-dialog-open: Rectangle {
+        background: UiTheme.scrim(#15223845);
+        z: 45;
+        TouchArea { clicked => { focus-sink.focus(); } }
+        DialogSurface {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: min(390px, parent.width - 32px);
+            height: account-modal-col.preferred-height;
+            background: UiTheme.panel;
+            outline-color: UiSurface.edge;
+            TouchArea { clicked => { focus-sink.focus(); } }
+
+            account-modal-col := VerticalLayout {
+                padding: 22px; spacing: 12px;
+
+                HorizontalLayout {
+                    height: 28px;
+                    Text {
+                        text: root.account-logged-in
+                            ? (root.zh-locale ? "云端账号与同步" : "Cloud Account & Sync")
+                            : root.account-register-mode
+                                ? (root.zh-locale ? "注册云端账号" : "Create Cloud Account")
+                                : (root.zh-locale ? "登录云端账号" : "Sign In to Cloud Sync");
+                        font-size: 17px; font-weight: 600; color: WorkbenchStyle.text;
+                        vertical-alignment: center; horizontal-stretch: 1;
+                    }
+                    IconButton {
+                        width: 26px; height: 26px;
+                        icon: FontAwesomeIcons.xmark; icon-size: 13px;
+                        enabled: !root.account-busy;
+                        clicked => { root.account-dialog-open = false; }
+                    }
+                }
+
+                if !root.account-logged-in: VerticalLayout {
+                    spacing: 10px;
+                    ModeSwitch {
+                        checked: root.account-register-mode;
+                        left-label: root.zh-locale ? "账号登录" : "Sign In";
+                        right-label: root.zh-locale ? "注册账号" : "Register";
+                        enabled: !root.account-busy;
+                        toggled(reg) => {
+                            root.account-register-mode = reg;
+                            root.account-dialog-error = "";
+                        }
+                    }
+                    Text {
+                        text: root.zh-locale ? "用户名" : "Username";
+                        font-size: 12px; color: WorkbenchStyle.muted-text;
+                    }
+                    RoundedLineEdit {
+                        height: 32px;
+                        surrounding-background: UiTheme.panel;
+                        normal-outline-color: UiSurface.edge;
+                        placeholder-text: root.zh-locale ? "3-48位字母、数字或下划线" : "3-48 characters";
+                        enabled: !root.account-busy;
+                        text <=> root.account-input-username;
+                    }
+                    Text {
+                        text: root.zh-locale ? "密码" : "Password";
+                        font-size: 12px; color: WorkbenchStyle.muted-text;
+                    }
+                    RoundedLineEdit {
+                        height: 32px;
+                        surrounding-background: UiTheme.panel;
+                        normal-outline-color: UiSurface.edge;
+                        input-type: InputType.password;
+                        placeholder-text: root.zh-locale ? "至少 6 位密码" : "At least 6 characters";
+                        enabled: !root.account-busy;
+                        text <=> root.account-input-password;
+                        accepted => {
+                            if !root.account-busy {
+                                if root.account-register-mode {
+                                    root.account-register(root.account-input-username, root.account-input-password, root.account-input-invite, root.sync-server-url);
+                                } else {
+                                    root.account-login(root.account-input-username, root.account-input-password, root.sync-server-url);
+                                }
+                            }
+                        }
+                    }
+                    if root.account-register-mode: VerticalLayout {
+                        spacing: 6px;
+                        Text {
+                            text: root.zh-locale ? "邀请码（首个账号注册可留空）" : "Invite code (optional for first account)";
+                            font-size: 12px; color: WorkbenchStyle.muted-text;
+                        }
+                        RoundedLineEdit {
+                            height: 30px;
+                            surrounding-background: UiTheme.panel;
+                            normal-outline-color: UiSurface.edge;
+                            enabled: !root.account-busy;
+                            text <=> root.account-input-invite;
+                        }
+                    }
+                    Text {
+                        text: root.zh-locale ? "同步服务器" : "Sync server";
+                        font-size: 12px; color: WorkbenchStyle.muted-text;
+                    }
+                    RoundedLineEdit {
+                        height: 30px;
+                        surrounding-background: UiTheme.panel;
+                        normal-outline-color: UiSurface.edge;
+                        enabled: !root.account-busy;
+                        text <=> root.sync-server-url;
+                    }
+                    if root.account-dialog-error != "": Text {
+                        text: root.account-dialog-error;
+                        font-size: 12px; color: UiTheme.error-text(#c53e3e); wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        alignment: end; spacing: 8px;
+                        SettingsButton {
+                            width: 82px; text: UiStrings.cancel;
+                            enabled: !root.account-busy;
+                            clicked => { root.account-dialog-open = false; }
+                        }
+                        SettingsButton {
+                            width: 112px; primary: true;
+                            enabled: !root.account-busy && root.account-input-username != "" && root.account-input-password != "";
+                            text: root.account-busy
+                                ? (root.zh-locale ? "处理中…" : "Working...")
+                                : root.account-register-mode
+                                    ? (root.zh-locale ? "注册并登录" : "Register")
+                                    : (root.zh-locale ? "登录并同步" : "Sign In");
+                            clicked => {
+                                if root.account-register-mode {
+                                    root.account-register(root.account-input-username, root.account-input-password, root.account-input-invite, root.sync-server-url);
+                                } else {
+                                    root.account-login(root.account-input-username, root.account-input-password, root.sync-server-url);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if root.account-logged-in: VerticalLayout {
+                    spacing: 10px;
+                    FlatSurface {
+                        height: 76px;
+                        background: WorkbenchStyle.field-surface;
+                        border-radius: UiRadius.control;
+                        outline-color: UiSurface.edge;
+                        VerticalLayout {
+                            padding: 12px; spacing: 4px;
+                            Text {
+                                text: (root.zh-locale ? "当前账号：" : "Signed in as: ") + root.account-username;
+                                font-size: 13px; font-weight: 600; color: WorkbenchStyle.text;
+                            }
+                            Text {
+                                text: (root.zh-locale ? "同步服务器：" : "Sync server: ") + root.sync-server-url;
+                                font-size: 11px; color: WorkbenchStyle.muted-text; overflow: elide;
+                            }
+                            Text {
+                                text: (root.zh-locale ? "同步状态：" : "Status: ")
+                                    + (root.account-status-text != "" ? root.account-status-text : (root.zh-locale ? "已连接" : "Connected"))
+                                    + (root.account-last-sync != "" ? " · " + root.account-last-sync : "");
+                                font-size: 11px;
+                                color: root.account-error ? UiTheme.error-text(#c53e3e) : WorkbenchStyle.muted-text;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    if root.local-id != "": Text {
+                        text: (root.zh-locale ? "本机设备 ID 已自动上报至云端设备簿：" : "This device is synced to cloud: ") + root.local-id;
+                        font-size: 11px; color: WorkbenchStyle.muted-text; wrap: word-wrap;
+                    }
+                    if root.account-dialog-error != "": Text {
+                        text: root.account-dialog-error;
+                        font-size: 12px; color: UiTheme.error-text(#c53e3e); wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        SettingsButton {
+                            width: 96px; destructive: true;
+                            enabled: !root.account-busy;
+                            text: root.zh-locale ? "退出登录" : "Sign Out";
+                            clicked => { root.account-logout(); }
+                        }
+                        Rectangle { horizontal-stretch: 1; }
+                        SettingsButton {
+                            width: 96px; primary: true;
+                            enabled: !root.account-busy;
+                            text: root.account-busy
+                                ? (root.zh-locale ? "同步中…" : "Syncing...")
+                                : (root.zh-locale ? "立即同步" : "Sync Now");
+                            clicked => { root.account-sync-now(); }
+                        }
+                    }
                 }
             }
         }
@@ -3879,7 +4664,7 @@ export component MainWindow inherits Window {
                         }
                         SettingsGroup {
                             title: GalleryStrings.texts[116];
-                            rows: 6 + (root.proxy-mode-index > 0 ? (proxy-row.stacked ? 3 : 2) : 0) + (root.proxy-check-result != "" ? 2 : 0) + (root.proxy-mode-index == 2 ? (root.proxy-username != "" ? 4 : 2) : 0);
+                            rows: 7 + (root.proxy-mode-index > 0 ? (proxy-row.stacked ? 3 : 2) : 0) + (root.proxy-check-result != "" ? 2 : 0) + (root.proxy-mode-index == 2 ? (root.proxy-username != "" ? 4 : 2) : 0);
                             SettingsRow {
                                 label: GalleryStrings.texts[257]; label-reserve: mode-select.width + 28px;
                                 mode-select := SettingsSelect {
@@ -3926,6 +4711,14 @@ export component MainWindow inherits Window {
                                     width: max(64px, self.label-width); height: 28px;
                                     text: UiStrings.server-manage;
                                     clicked => { root.self-host-settings-open = true; }
+                                }
+                            }
+                            SettingsRow {
+                                label: root.zh-locale ? "云端同步地址" : "Cloud sync URL"; label-reserve: 224px;
+                                RoundedLineEdit {
+                                    x: parent.width - 212px; y: 4px; width: 200px; height: 28px;
+                                    text <=> root.sync-server-url;
+                                    placeholder-text: "https://desk.skyyzf.xin/sync";
                                 }
                             }
                             SettingsRow {

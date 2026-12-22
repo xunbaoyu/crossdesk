@@ -191,7 +191,15 @@ struct Workspace {
       if (!member.group.empty() &&
           std::find(groups.begin(), groups.end(), member.group) == groups.end())
         groups.push_back(member.group);
-    PruneGroups();
+    return true;
+  }
+  bool AddGroup(const std::string &name) {
+    const auto trimmed = TrimGroupName(name);
+    if (ValidateGroupName(trimmed) != GroupNameError::kOk)
+      return false;
+    if (HasGroup(trimmed))
+      return false;
+    groups.push_back(trimmed);
     return true;
   }
   bool HasAssignments(const std::string &id) const {
@@ -331,7 +339,6 @@ struct Workspace {
   void Forget(const std::string& id) {
     Remove(id);
     std::erase_if(members, [&](const auto& member) { return member.id == id; });
-    PruneGroups();
   }
   void Remove(const std::string &id, const std::string &group = {}) {
     if (group.empty()) {
@@ -394,6 +401,14 @@ struct Workspace {
         if (version == 1 && ValidId(id))
           loaded.wall_ids_.insert(id);
       }
+      if (doc.contains("groups") && doc["groups"].is_array()) {
+        for (const auto &value : doc["groups"]) {
+          if (!value.is_string()) continue;
+          const auto name = TrimGroupName(value.get<std::string>());
+          if (!name.empty() && !loaded.HasGroup(name))
+            loaded.groups.push_back(name);
+        }
+      }
       if (version == 2)
         for (const auto &value : doc.at("wall_ids")) {
           const auto id = value.get<std::string>();
@@ -423,6 +438,7 @@ struct Workspace {
   bool Save(const std::filesystem::path &path) const {
     try {
       nlohmann::json doc{{"version", 2},
+                         {"groups", groups},
                          {"members", nlohmann::json::array()},
                          {"wall_ids", wall_ids_},
                          {"device_order", device_order_},

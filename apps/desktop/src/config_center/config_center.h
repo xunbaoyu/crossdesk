@@ -176,6 +176,8 @@ class ConfigCenter {
   int SetLastPresentedRelease(const std::string& version);
   int SetUpdatePreferences(bool download, bool install);
   int SetFileTransferSavePath(const std::string& path);
+  int SetSyncServerUrl(const std::string& url);
+  int SetRecentListView(bool list_view);
 
   // read config
 
@@ -241,6 +243,8 @@ class ConfigCenter {
   bool AutoDownloadUpdates() const { return auto_download_updates_; }
   bool AutoInstallUpdates() const { return auto_install_updates_; }
   std::string GetFileTransferSavePath() const;
+  std::string GetSyncServerUrl() const;
+  bool IsRecentListView() const { return recent_list_view_.load(); }
 
   int Load(LoadMode mode = LoadMode::RepairFile);
   int Save();
@@ -326,6 +330,9 @@ class ConfigCenter {
   bool auto_download_updates_ = kDefaultAutoDownloadUpdates;
   bool auto_install_updates_ = false;
   std::string file_transfer_save_path_ = "";
+  static constexpr const char* kDefaultSyncServerUrl = "https://desk.skyyzf.xin/sync";
+  std::string sync_server_url_ = kDefaultSyncServerUrl;
+  std::atomic<bool> recent_list_view_{true};
 };
 }  // namespace crossdesk
 #endif

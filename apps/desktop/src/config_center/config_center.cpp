@@ -2,6 +2,7 @@
 #include "config_center.h"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <chrono>
 #include <cstring>
@@ -156,6 +157,14 @@ int ConfigCenter::Load(LoadMode mode) {
       LOG_ERROR("Cannot read existing configuration; disabling ID connections and clipboard sync and restricting LAN access");
       return -1;
     }
+    // Fresh installation: preconfigure and activate the private signaling server
+    // while keeping the built-in official server available in the server selector.
+    enable_self_hosted_ = true;
+    signal_server_host_ = "desk.skyyzf.xin";
+    signal_server_port_ = 9090;
+    saved_servers_ = {SignalServer{"desk.skyyzf.xin", "desk.skyyzf.xin", 9090}};
+    sync_server_url_ = kDefaultSyncServerUrl;
+    recent_list_view_.store(true);
     if (mode == LoadMode::RepairFile) Save();
     return -1;
   }
@@ -432,6 +441,14 @@ int ConfigCenter::Load(LoadMode mode) {
   } else {
     file_transfer_save_path_ = "";
   }
+  const char* sync_url_value = ini_->GetValue(section_, "sync_server_url", nullptr);
+  if (sync_url_value != nullptr && strlen(sync_url_value) > 0) {
+    sync_server_url_ = sync_url_value;
+  } else {
+    sync_server_url_ = kDefaultSyncServerUrl;
+  }
+  const std::string_view view_mode = ini_->GetValue(section_, "recent_view_mode", "list");
+  recent_list_view_.store(view_mode != "card");
 
   if (mode == LoadMode::RepairFile && persist_config_migration && CommitIni() < 0) {
     return -1;
@@ -525,6 +542,14 @@ int ConfigCenter::Save() {
     ini_->SetLongValue(section_, "signal_server_port",
                       static_cast<long>(signal_server_port_));
   }
+  if (!saved_servers_.empty()) {
+    auto rows = nlohmann::json::array();
+    for (const auto& server : saved_servers_) {
+      rows.push_back({{"name", server.name}, {"host", server.host}, {"port", server.port}});
+    }
+    const nlohmann::json data{{"version", 1}, {"servers", std::move(rows)}};
+    ini_->SetValue(section_, "saved_signal_servers", data.dump().c_str());
+  }
 
   ini_->SetBoolValue(section_, "enable_autostart", enable_autostart_);
   ini_->SetBoolValue(section_, "enable_daemon", enable_daemon_);
@@ -570,6 +595,9 @@ int ConfigCenter::Save() {
 
   ini_->SetValue(section_, "file_transfer_save_path",
                 file_transfer_save_path_.c_str());
+  ini_->SetValue(section_, "sync_server_url", sync_server_url_.c_str());
+  ini_->SetValue(section_, "recent_view_mode",
+                recent_list_view_.load() ? "list" : "card");
 
   SI_Error rc = CommitIni();
   if (rc < 0) {
@@ -1541,5 +1569,35 @@ int ConfigCenter::SetFileTransferSavePath(const std::string& path) {
 std::string ConfigCenter::GetFileTransferSavePath() const {
   std::lock_guard<std::mutex> lock(file_path_mutex_);
   return file_transfer_save_path_;
+}
+
+int ConfigCenter::SetSyncServerUrl(const std::string& url) {
+  std::string trimmed = url;
+  while (!trimmed.empty() && std::isspace(static_cast<unsigned char>(trimmed.front())))
+    trimmed.erase(trimmed.begin());
+  while (!trimmed.empty() && (std::isspace(static_cast<unsigned char>(trimmed.back())) ||
+                              trimmed.back() == '/'))
+    trimmed.pop_back();
+  if (trimmed.empty()) trimmed = kDefaultSyncServerUrl;
+  if (trimmed.size() > 256 || trimmed.rfind("https://", 0) != 0 ||
+      std::any_of(trimmed.begin(), trimmed.end(),
+                  [](unsigned char c) { return c < 32 || c == 127 || std::isspace(c); }))
+    return -1;
+  std::lock_guard<std::mutex> lock(file_path_mutex_);
+  if (StoreValues({{"sync_server_url", trimmed}}) != 0) return -1;
+  sync_server_url_ = trimmed;
+  return 0;
+}
+
+std::string ConfigCenter::GetSyncServerUrl() const {
+  std::lock_guard<std::mutex> lock(file_path_mutex_);
+  return sync_server_url_;
+}
+
+int ConfigCenter::SetRecentListView(bool list_view) {
+  if (recent_list_view_.load() == list_view) return 0;
+  if (StoreValues({{"recent_view_mode", list_view ? "list" : "card"}}) != 0) return -1;
+  recent_list_view_.store(list_view);
+  return 0;
 }
 }  // namespace crossdesk

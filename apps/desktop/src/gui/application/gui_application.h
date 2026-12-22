@@ -20,6 +20,7 @@
 
 #include "application/signal_connection_indicator.h"
 #include "rendering/video_geometry.h"
+#include "runtime/account_sync.h"
 #include "runtime/cursor_state_provider.h"
 #include "runtime/cursor_image.h"
 #include "runtime/gui_runtime.h"
@@ -185,6 +186,13 @@ private:
   bool RenameGroup(const std::string& old_name, const std::string& new_name,
                    bool gallery_window);
   bool DeleteGroup(const std::string& name);
+  bool CreateGroup(const std::string& name);
+  void TickAccountSync();
+  void TriggerAccountSyncNow();
+  void MarkAccountSyncDirty();
+  void ApplyAccountSyncResult(const AccountSyncClient::SyncResult& result);
+  std::string AccountSyncErrorText(const std::string& code) const;
+  bool IsDeviceOnlineWithCloud(const std::string& remote_id) const;
   void ReleasePressedInput(bool preserve_local_ui = false);
   void ReleasePressedMouseButtons(bool relative = false, int only_button = 0);
   void EndGameMouse(StreamView& view);
@@ -346,6 +354,16 @@ private:
   std::atomic<bool> video_present_queued_{false};
   std::atomic<bool> video_present_enabled_{false};
   SignalConnectionIndicator signal_connection_indicator_;
+  AccountSyncClient account_sync_;
+  bool account_sync_dirty_ = false;
+  bool applying_cloud_sync_ = false;
+  bool account_sync_initial_done_ = false;
+  std::chrono::steady_clock::time_point account_sync_dirty_at_{};
+  std::chrono::steady_clock::time_point next_account_sync_at_{};
+  std::string last_synced_local_id_;
+  std::string last_synced_local_password_;
+  std::string account_status_override_;
+  bool account_status_is_error_ = false;
 #if (defined(__linux__) && !defined(__OHOS__)) && !defined(__APPLE__)
   bool use_xwayland_gui_ = false;
   bool use_x11_custom_titlebar_ = false;
