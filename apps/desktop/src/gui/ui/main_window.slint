@@ -2366,7 +2366,7 @@ export component MainWindow inherits Window {
 
             recent-heading := Text {
                 x: 16px; y: 0px; height: 30px;
-                width: min(self.preferred-width, view-toggle.x - history-switch.width - self.x - 24px);
+                width: max(40px, min(self.preferred-width, view-toggle.x - history-switch.width - self.x - 24px));
                 text: !root.recent-incoming && root.recent-group-index >= 0 && root.recent-group-index < root.sidebar-groups.length
                     ? root.sidebar-groups[root.recent-group-index].label : UiStrings.recent-connections;
                 font-size: 15px; font-weight: 600;
@@ -2375,7 +2375,7 @@ export component MainWindow inherits Window {
             history-switch := ModeSwitch {
                 x: recent-heading.x + recent-heading.width + 10px;
                 y: (recent-heading.height - self.height) / 2;
-                width: min(max(168px, self.label-width), max(120px, view-toggle.x - self.x - 10px));
+                width: min(max(168px, self.label-width), max(120px, view-toggle.x - 134px));
                 checked: root.recent-incoming;
                 left-label: GalleryStrings.texts[245];
                 right-label: GalleryStrings.texts[242];
