@@ -394,6 +394,9 @@ function setup_targets()
         add_files("apps/desktop/tests/remote_ops_telemetry_test.cpp",
             "apps/desktop/src/gui/runtime/remote_ops.cpp",
             "apps/desktop/src/gui/runtime/system_telemetry.cpp")
+        if is_os("windows") then
+            add_syslinks("Advapi32")
+        end
 
     target("privacy")
         set_kind("object")

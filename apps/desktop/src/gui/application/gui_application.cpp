@@ -12669,8 +12669,8 @@ void GuiApplication::ApplyBatchSnapshot(const RemoteOpsEngine::BatchSnapshot& sn
     row.status = UiText(t.status);
     row.exit_code = t.exit_code;
     row.duration_ms = static_cast<int>(t.duration_ms);
-    row.stdout = UiText(t.stdout_text);
-    row.stderr = UiText(t.stderr_text);
+    row.stdout_text = UiText(t.stdout_text);
+    row.stderr_text = UiText(t.stderr_text);
     row.saved_path = UiText(t.saved_path);
     row.error = UiText(t.error);
     if (t.status == "pending" || t.status == "running") {

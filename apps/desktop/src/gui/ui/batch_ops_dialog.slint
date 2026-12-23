@@ -27,8 +27,8 @@ export struct BatchTaskResultItem {
     status: string,      // pending | running | succeeded | failed | timeout
     exit-code: int,
     duration-ms: int,
-    stdout: string,
-    stderr: string,
+    stdout-text: string,
+    stderr-text: string,
     saved-path: string,
     error: string,
 }
@@ -567,14 +567,14 @@ export component BatchOpsDialog inherits Rectangle {
                                             vertical-alignment: center;
                                         }
                                     }
-                                    if res.stdout != "" || res.stderr != "" || res.saved-path != "": WorkbenchButton {
+                                    if res.stdout-text != "" || res.stderr-text != "" || res.saved-path != "": WorkbenchButton {
                                         height: 22px; width: 64px;
                                         text: root.zh-locale ? "复制" : "Copy";
                                         text-size: 10px;
                                         clicked => {
                                             root.copy-output(res.saved-path != "" ? res.saved-path
-                                                : res.stderr != "" ? (res.stdout != "" ? res.stdout + "\n" + res.stderr : res.stderr)
-                                                : res.stdout);
+                                                : res.stderr-text != "" ? (res.stdout-text != "" ? res.stdout-text + "\n" + res.stderr-text : res.stderr-text)
+                                                : res.stdout-text);
                                         }
                                     }
                                 }
@@ -584,26 +584,26 @@ export component BatchOpsDialog inherits Rectangle {
                                     font-size: 11px; color: WorkbenchStyle.success;
                                     wrap: word-wrap;
                                 }
-                                if res.stdout != "": Rectangle {
+                                if res.stdout-text != "": Rectangle {
                                     border-radius: 4px;
                                     background: UiTheme.pick(#f3f6fa, #181b21);
                                     VerticalLayout {
                                         padding: 8px;
                                         Text {
-                                            text: res.stdout;
+                                            text: res.stdout-text;
                                             font-size: 11px;
                                             color: WorkbenchStyle.text;
                                             wrap: word-wrap;
                                         }
                                     }
                                 }
-                                if res.stderr != "": Rectangle {
+                                if res.stderr-text != "": Rectangle {
                                     border-radius: 4px;
                                     background: UiTheme.pick(#fef2f2, #2c191d);
                                     VerticalLayout {
                                         padding: 8px;
                                         Text {
-                                            text: res.stderr;
+                                            text: res.stderr-text;
                                             font-size: 11px;
                                             color: UiTheme.error-text(#b91c1c);
                                             wrap: word-wrap;
