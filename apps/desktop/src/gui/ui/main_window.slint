@@ -23,6 +23,7 @@ import { TemporaryPasswordDialog } from "temporary_password_dialog.slint";
 import { GroupFilter } from "group_filter.slint";
 import { CheckBox, ScrollView } from "std-widgets.slint";
 import { RoundedLineEdit } from "rounded_line_edit.slint";
+import { BatchOpsDialog, BatchTargetDevice, BatchGroupChip, BatchTaskResultItem } from "batch_ops_dialog.slint";
 import { AnnouncementItem, MessagePanel, MessageStrings } from "message_panel.slint";
 import { FontAwesomeIcons, IconButton, CompactComboBox, ImGuiCheckBox, CompactButton, PrimaryButton, SecondaryButton, ToggleSwitch, MiniToggleSwitch, SectionTitle, DialogSurface, ImGuiFontStyle, ControlStyle, ButtonStyle } from "common.slint";
 import "../assets/fonts/message_spacing.ttf";
@@ -43,6 +44,11 @@ export struct RecentConnection {
     thumbnail: image,
     has-thumbnail: bool,
     platform: string,
+    public-ip: string,
+    ip-location: string,
+    app-version: string,
+    telemetry-text: string,
+    telemetry-warning: int,
 }
 
 export struct SidebarGroupItem {
@@ -547,8 +553,8 @@ export component MainWindow inherits Window {
     title: root.window-title;
     out property <string> window-title: root.gallery-mode ? "CrossDesk " + GalleryStrings.texts[54] : "CrossDesk";
     icon: @image-url("../../../resources/linux/crossdesk_256x256.png");
-    preferred-width: root.gallery-mode ? root.minimum-window-width : max(880px, root.minimum-window-width);
-    preferred-height: root.gallery-mode ? root.minimum-window-height : max(640px, root.minimum-window-height);
+    preferred-width: root.gallery-mode ? root.minimum-window-width : max(960px, root.minimum-window-width);
+    preferred-height: root.gallery-mode ? root.minimum-window-height : max(660px, root.minimum-window-height);
     min-width: root.minimum-window-width;
     max-width: 16384px;
     min-height: root.minimum-window-height;
@@ -665,8 +671,8 @@ export component MainWindow inherits Window {
     in property <length> work-area-width: 16384px;
     in property <length> work-area-height: 16384px;
     in property <bool> scale-supported: true;
-    private property <length> sidebar-width: root.gallery-mode ? 0px : 196px;
-    private property <length> canvas-width: root.gallery-mode ? 640px : 760px;
+    private property <length> sidebar-width: root.gallery-mode ? 0px : 212px;
+    private property <length> canvas-width: root.gallery-mode ? 640px : 820px;
     private property <length> canvas-height:
         (root.gallery-mode ? 448px : 520px + config-notice.height) + root.titlebar-height;
     private property <float> fit-scale: root.scale-supported
@@ -950,6 +956,9 @@ export component MainWindow inherits Window {
     callback recent-view-mode-changed(bool);
     in-out property <int> recent-presence-filter: 0;
     callback recent-presence-filter-changed(int);
+    in-out property <string> recent-search-query: "";
+    callback recent-search-changed(string);
+    callback group-connect-all(int);
     in property <int> recent-total-count: 0;
     in property <int> recent-online-count: 0;
     in property <int> recent-offline-count: 0;
@@ -958,6 +967,30 @@ export component MainWindow inherits Window {
     in-out property <string> create-group-input: "";
     in-out property <string> create-group-error: "";
     callback create-group(string) -> bool;
+    in-out property <bool> batch-ops-open: false;
+    in-out property <int> batch-ops-tab: 0;
+    in property <[BatchTargetDevice]> batch-targets;
+    in property <[BatchGroupChip]> batch-group-chips;
+    in property <int> batch-selected-count: 0;
+    in-out property <int> batch-shell-index: 0;
+    in-out property <int> batch-timeout-index: 0;
+    in-out property <string> batch-command-input: "";
+    in-out property <string> batch-file-local-path: "";
+    in-out property <string> batch-file-local-info: "";
+    in-out property <string> batch-file-remote-dir: "C:\\CrossDesk\\inbox";
+    in-out property <bool> batch-file-overwrite: true;
+    in property <bool> batch-busy: false;
+    in property <int> batch-upload-progress: 0;
+    in property <string> batch-status-summary: "";
+    in property <string> batch-error-text: "";
+    in property <[BatchTaskResultItem]> batch-results;
+    callback open-batch-ops(string, int);
+    callback batch-toggle-target(string);
+    callback batch-select-group(string);
+    callback batch-run-command();
+    callback batch-browse-file();
+    callback batch-run-file-push();
+    callback batch-copy-output(string);
     in property <bool> account-logged-in: false;
     in property <string> account-username: "";
     in property <bool> account-busy: false;
@@ -1127,6 +1160,7 @@ export component MainWindow inherits Window {
     in-out property <bool> auto-download-updates: true;
     in-out property <bool> auto-install-updates: false;
     in-out property <bool> save-remote-previews: true;
+    in-out property <bool> remote-tasks-enabled: true;
     in-out property <bool> desktop-realtime-rate-control: true;
     in-out property <bool> clipboard-sync-enabled: true;
     in-out property <bool> use-remote-cursor: true;
@@ -1309,7 +1343,7 @@ export component MainWindow inherits Window {
         && !root.update-dialog-visible && !root.messages-open
         && !root.confirm-registration && root.server-notice == "" && !root.update-confirm-open
         && !root.invite-dialog-open && !root.reset-password-open && !root.alias-open && root.password-device-id == ""
-        && !root.rename-group-open && !root.create-group-open && !root.account-dialog-open && !root.delete-open
+        && !root.rename-group-open && !root.create-group-open && !root.account-dialog-open && !root.batch-ops-open && !root.delete-open
         && !root.disconnect-open
         && !root.device-group-open && !root.connection-dialog-open && !root.lan-open
         && !root.permission-dialog-open && !root.wayland-notice-open
@@ -1596,6 +1630,10 @@ export component MainWindow inherits Window {
                     if event.text == Key.Escape { root.cancel-settings(); root.settings-open = false; }
                     return accept;
                 }
+                if root.batch-ops-open {
+                    if event.text == Key.Escape && !root.batch-busy { root.batch-ops-open = false; }
+                    return accept;
+                }
                 if root.account-dialog-open {
                     if event.text == Key.Escape && !root.account-busy { root.account-dialog-open = false; }
                     return accept;
@@ -1772,11 +1810,17 @@ export component MainWindow inherits Window {
                         }
                         grp-row := Rectangle {
                             private property <bool> active: !root.recent-incoming && root.recent-group-index == idx;
+                            private property <bool> can-connect-all: !root.lan-mode && grp.online-count > 0;
+                            private property <bool> show-connect-all: self.can-connect-all && (self.active || grp-touch.has-hover || connect-all-btn.hovered);
+                            private property <length> right-reserve:
+                                (grp.custom && self.active)
+                                    ? (self.show-connect-all ? 78px : 54px)
+                                    : (self.show-connect-all ? 68px : 44px);
                             height: 32px;
                             border-radius: UiRadius.control;
                             background: self.active ? ControlStyle.selected
                                 : grp-touch.pressed ? ControlStyle.pressed
-                                : grp-touch.has-hover ? ControlStyle.hover : transparent;
+                                : grp-touch.has-hover || connect-all-btn.hovered ? ControlStyle.hover : transparent;
                             animate background { duration: 100ms; easing: ease-out; }
                             grp-touch := TouchArea {
                                 mouse-cursor: pointer;
@@ -1788,13 +1832,38 @@ export component MainWindow inherits Window {
                             }
                             Text {
                                 x: 10px;
-                                width: parent.width - (grp.custom && grp-row.active ? 62px : 52px);
+                                width: max(20px, parent.width - 14px - grp-row.right-reserve);
                                 height: parent.height;
                                 text: grp.label;
                                 font-size: 12px;
                                 font-weight: grp-row.active ? 600 : 500;
                                 color: grp-row.active ? ControlStyle.selected-text : WorkbenchStyle.text;
                                 vertical-alignment: center; overflow: elide;
+                            }
+                            connect-all-btn := Rectangle {
+                                visible: grp-row.show-connect-all;
+                                out property <bool> hovered: ca-touch.has-hover;
+                                x: (grp.custom && grp-row.active) ? (parent.width - 74px) : (parent.width - 66px);
+                                y: 5px; width: 22px; height: 22px;
+                                border-radius: 5px;
+                                background: ca-touch.pressed ? UiTheme.pick(#1d4ed8, #2563eb)
+                                    : ca-touch.has-hover ? UiTheme.pick(#2563eb, #3b82f6)
+                                    : grp-row.active ? UiTheme.pick(#1d4ed824, #ffffff22) : UiTheme.pick(#2563eb18, #3b82f626);
+                                Text {
+                                    width: parent.width; height: parent.height;
+                                    text: FontAwesomeIcons.bolt;
+                                    font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 10px;
+                                    color: ca-touch.has-hover ? white
+                                        : grp-row.active ? ControlStyle.selected-text : UiTheme.pick(#2563eb, #93c5fd);
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                                ca-touch := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        root.copy-feedback = CopyFeedback.idle;
+                                        root.group-connect-all(idx);
+                                    }
+                                }
                             }
                             if !(grp.custom && grp-row.active): Text {
                                 x: parent.width - 42px; width: 34px; height: parent.height;
@@ -2375,7 +2444,7 @@ export component MainWindow inherits Window {
 
             recent-heading := Text {
                 x: 16px; y: 0px; height: 30px;
-                width: max(40px, min(self.preferred-width, view-toggle.x - history-switch.width - self.x - 24px));
+                width: max(40px, min(self.preferred-width, batch-ops-btn.x - history-switch.width - self.x - 24px));
                 text: !root.recent-incoming && root.recent-group-index >= 0 && root.recent-group-index < root.sidebar-groups.length
                     ? root.sidebar-groups[root.recent-group-index].label : UiStrings.recent-connections;
                 font-size: 15px; font-weight: 600;
@@ -2384,13 +2453,28 @@ export component MainWindow inherits Window {
             history-switch := ModeSwitch {
                 x: recent-heading.x + recent-heading.width + 10px;
                 y: (recent-heading.height - self.height) / 2;
-                width: min(max(168px, self.label-width), max(120px, view-toggle.x - 134px));
+                width: min(max(160px, self.label-width), max(116px, batch-ops-btn.x - 134px));
                 checked: root.recent-incoming;
                 left-label: GalleryStrings.texts[245];
                 right-label: GalleryStrings.texts[242];
                 tooltip: self.checked ? self.left-label : self.right-label;
                 z: 1;
                 toggled(incoming) => { root.select-history-direction(incoming); }
+            }
+            // Batch Ops (Remote Terminal + Batch File Push) button
+            batch-ops-btn := WorkbenchButton {
+                x: view-toggle.x - self.width - 8px;
+                y: 1px;
+                width: root.zh-locale ? 104px : 108px;
+                height: 28px;
+                icon: FontAwesomeIcons.terminal;
+                text: root.zh-locale ? "批量工具" : "Batch Ops";
+                text-size: 11px;
+                tooltip: root.zh-locale ? "批量远程命令行 / 分发文件" : "Remote terminal & batch file push";
+                clicked => {
+                    root.copy-feedback = CopyFeedback.idle;
+                    root.open-batch-ops("", 0);
+                }
             }
             // List / Card view toggle
             view-toggle := FlatSurface {
@@ -2440,42 +2524,99 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Online / Offline filter capsules (reference style)
-            if !root.recent-incoming: HorizontalLayout {
-                x: 16px; y: 34px; width: parent.width - 32px; height: 26px;
-                spacing: 8px; alignment: start;
-                for pill in [
-                    {id: 0, label: (root.zh-locale ? "全部 " : "All ") + root.recent-total-count},
-                    {id: 1, label: UiStrings.online + " " + root.recent-online-count},
-                    {id: 2, label: UiStrings.offline + " " + root.recent-offline-count},
-                ]: Rectangle {
-                    private property <bool> selected: root.recent-presence-filter == pill.id;
-                    width: pill-label.preferred-width + (pill.id == 1 ? 30px : 22px);
-                    height: 24px;
-                    border-radius: 12px;
-                    background: self.selected
-                        ? UiTheme.pick(#1e293b, #3567db)
-                        : pill-touch.has-hover ? ControlStyle.hover : UiTheme.pick(#eef1f5, #2c2f36);
-                    animate background { duration: 100ms; }
-                    if pill.id == 1: Rectangle {
-                        x: 10px; y: 9px; width: 6px; height: 6px; border-radius: 3px;
-                        background: WorkbenchStyle.success;
+            // Online / Offline filter capsules + quick search bar
+            if !root.recent-incoming: Rectangle {
+                x: 16px; y: 34px; width: parent.width - 32px; height: 28px;
+                HorizontalLayout {
+                    x: 0px; y: 2px; width: max(180px, parent.width - search-box.width - 10px); height: 24px;
+                    spacing: 6px; alignment: start;
+                    for pill in [
+                        {id: 0, label: (root.zh-locale ? "全部 " : "All ") + root.recent-total-count},
+                        {id: 1, label: UiStrings.online + " " + root.recent-online-count},
+                        {id: 2, label: UiStrings.offline + " " + root.recent-offline-count},
+                    ]: Rectangle {
+                        private property <bool> selected: root.recent-presence-filter == pill.id;
+                        width: pill-label.preferred-width + (pill.id == 1 ? 28px : 20px);
+                        height: 24px;
+                        border-radius: 12px;
+                        background: self.selected
+                            ? UiTheme.pick(#1e293b, #3567db)
+                            : pill-touch.has-hover ? ControlStyle.hover : UiTheme.pick(#eef1f5, #2c2f36);
+                        animate background { duration: 100ms; }
+                        if pill.id == 1: Rectangle {
+                            x: 9px; y: 9px; width: 6px; height: 6px; border-radius: 3px;
+                            background: WorkbenchStyle.success;
+                        }
+                        pill-label := Text {
+                            x: pill.id == 1 ? 19px : 10px;
+                            width: self.preferred-width; height: parent.height;
+                            text: pill.label;
+                            font-size: 11px;
+                            font-weight: parent.selected ? 600 : 500;
+                            color: parent.selected ? white : WorkbenchStyle.text;
+                            vertical-alignment: center;
+                        }
+                        pill-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if root.recent-presence-filter != pill.id {
+                                    root.recent-presence-filter = pill.id;
+                                    root.recent-presence-filter-changed(pill.id);
+                                }
+                            }
+                        }
                     }
-                    pill-label := Text {
-                        x: pill.id == 1 ? 20px : 11px;
-                        width: self.preferred-width; height: parent.height;
-                        text: pill.label;
+                }
+
+                // Quick search input (fuzzy match alias / host / ID / IP / geo)
+                search-box := FlatSurface {
+                    x: parent.width - self.width; y: 1px;
+                    width: clamp(parent.width - 245px, 168px, 260px);
+                    height: 26px;
+                    border-radius: 13px;
+                    background: search-input.has-focus ? ControlStyle.input-focused : UiTheme.surface;
+                    outline-color: search-input.has-focus ? UiSurface.focus : UiSurface.edge;
+                    outline-focused: search-input.has-focus;
+                    clip: true;
+                    Text {
+                        x: 10px; y: 0px; width: 14px; height: parent.height;
+                        text: FontAwesomeIcons.magnifying-glass;
+                        font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 10px;
+                        color: WorkbenchStyle.muted-text;
+                        horizontal-alignment: center; vertical-alignment: center;
+                    }
+                    search-input := TextInput {
+                        x: 27px; y: 0px;
+                        width: max(40px, parent.width - (root.recent-search-query != "" ? 50px : 35px));
+                        height: parent.height;
+                        text <=> root.recent-search-query;
+                        single-line: true;
                         font-size: 11px;
-                        font-weight: parent.selected ? 600 : 500;
-                        color: parent.selected ? white : WorkbenchStyle.text;
+                        color: WorkbenchStyle.text;
                         vertical-alignment: center;
+                        edited => { root.recent-search-changed(self.text); }
                     }
-                    pill-touch := TouchArea {
-                        mouse-cursor: pointer;
-                        clicked => {
-                            if root.recent-presence-filter != pill.id {
-                                root.recent-presence-filter = pill.id;
-                                root.recent-presence-filter-changed(pill.id);
+                    if root.recent-search-query == "": Text {
+                        x: 27px; width: max(40px, parent.width - 35px); height: parent.height;
+                        text: root.zh-locale ? "搜索备注 / ID / IP / 地区" : "Search name, ID, IP, region";
+                        font-size: 11px; color: ControlStyle.input-placeholder;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    if root.recent-search-query != "": Rectangle {
+                        x: parent.width - 22px; y: 4px; width: 18px; height: 18px; border-radius: 9px;
+                        background: clear-search-touch.has-hover ? ControlStyle.hover : transparent;
+                        Text {
+                            width: parent.width; height: parent.height;
+                            text: FontAwesomeIcons.xmark;
+                            font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 9px;
+                            color: WorkbenchStyle.muted-text;
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                        clear-search-touch := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.recent-search-query = "";
+                                root.recent-search-changed("");
                             }
                         }
                     }
@@ -2503,6 +2644,7 @@ export component MainWindow inherits Window {
                     Text {
                         x: 84px; y: 32px; width: parent.width - 104px; height: 24px;
                         text: root.recent-incoming ? GalleryStrings.texts[246]
+                            : root.recent-search-query != "" ? (root.zh-locale ? "未找到匹配的设备" : "No devices match your search")
                             : root.recent-presence-filter == 1 ? (root.zh-locale ? "当前分组暂无在线设备" : "No online devices in this group")
                             : root.recent-presence-filter == 2 ? (root.zh-locale ? "当前分组暂无离线设备" : "No offline devices in this group")
                             : root.recent-group-index != 0 ? GalleryStrings.texts[90]
@@ -2537,7 +2679,10 @@ export component MainWindow inherits Window {
                             private property <string> source: connection.incoming ? connection.source
                                 : connection.lan ? connection.endpoint : connection.remote-id;
                             private property <bool> has-distinct-host: connection.host-name != "" && connection.host-name != connection.display-name;
-                            height: 54px;
+                            private property <string> ip-geo-text: connection.public-ip != ""
+                                ? (connection.ip-location != "" ? (connection.public-ip + " · " + connection.ip-location) : connection.public-ip)
+                                : "";
+                            height: 58px;
                             border-radius: UiRadius.control;
                             background: row-touch.pressed ? UiTheme.pick(#d8e9ff, #2d405e)
                                 : row-touch.has-hover || row-menu.menu-open ? UiTheme.pick(#eaf3ff, #25344b)
@@ -2557,7 +2702,7 @@ export component MainWindow inherits Window {
 
                             // OS Icon
                             Image {
-                                x: 12px; y: 15px; width: 24px; height: 24px;
+                                x: 12px; y: 17px; width: 24px; height: 24px;
                                 source: connection.platform == "windows" ? @image-url("icons/os-windows.svg")
                                     : connection.platform == "macos" ? @image-url("icons/os-macos.svg")
                                     : connection.platform == "linux" ? @image-url("icons/os-linux.svg")
@@ -2566,11 +2711,11 @@ export component MainWindow inherits Window {
                                     ? UiTheme.pick(#1e293b, #e2e8f0) : WorkbenchStyle.muted-text;
                             }
 
-                            // Row Line 1: Display name + Hostname + Group tags
+                            // Row Line 1: Display name + Hostname + Group capsule + Version badge
                             HorizontalLayout {
-                                x: 48px; y: 7px;
-                                width: max(60px, row-controls.x - 56px); height: 20px;
-                                spacing: 8px; alignment: start;
+                                x: 46px; y: 8px;
+                                width: max(60px, row-controls.x - 54px); height: 20px;
+                                spacing: 7px; alignment: start;
                                 Text {
                                     text: connection.display-name;
                                     font-size: 13px; font-weight: 600;
@@ -2583,7 +2728,7 @@ export component MainWindow inherits Window {
                                     vertical-alignment: center; overflow: elide;
                                 }
                                 if connection.group-names != "": Rectangle {
-                                    width: min(120px, grp-tag.preferred-width + 12px); height: 18px;
+                                    width: min(116px, grp-tag.preferred-width + 12px); height: 18px; y: 1px;
                                     border-radius: 4px;
                                     background: UiTheme.pick(#eef2f7, #323640);
                                     grp-tag := Text {
@@ -2593,21 +2738,33 @@ export component MainWindow inherits Window {
                                         vertical-alignment: center; overflow: elide;
                                     }
                                 }
+                                if connection.app-version != "": Rectangle {
+                                    width: ver-tag.preferred-width + 10px; height: 17px; y: 1.5px;
+                                    border-radius: 4px;
+                                    background: UiTheme.pick(#e8f1ff, #263959);
+                                    ver-tag := Text {
+                                        x: 5px; width: self.preferred-width; height: parent.height;
+                                        text: connection.app-version;
+                                        font-size: 9.5px; font-weight: 500;
+                                        color: UiTheme.pick(#1d4ed8, #93c5fd);
+                                        vertical-alignment: center;
+                                    }
+                                }
                             }
 
-                            // Row Line 2: Presence badge + Remote ID / Endpoint
+                            // Row Line 2: Presence badge + 9-digit ID + Public IP · Geo + Telemetry
                             HorizontalLayout {
-                                x: 48px; y: 30px;
-                                width: max(60px, row-controls.x - 56px); height: 18px;
-                                spacing: 8px; alignment: start;
+                                x: 46px; y: 32px;
+                                width: max(60px, row-controls.x - 54px); height: 18px;
+                                spacing: 7px; alignment: start;
                                 if !connection.incoming: Rectangle {
-                                    width: row-badge-text.preferred-width + 12px; height: 17px;
+                                    width: row-badge-text.preferred-width + 10px; height: 16px; y: 1px;
                                     border-radius: 4px;
                                     background: list-row.available
                                         ? UiTheme.success-fill(#e6f7ee)
                                         : UiTheme.pick(#eef1f5, #32353d);
                                     row-badge-text := Text {
-                                        x: 6px; width: self.preferred-width; height: parent.height;
+                                        x: 5px; width: self.preferred-width; height: parent.height;
                                         text: connection.lan ? "LAN" : list-row.available ? UiStrings.online : UiStrings.offline;
                                         font-size: 10px; font-weight: 600;
                                         color: list-row.available ? WorkbenchStyle.success : WorkbenchStyle.muted-text;
@@ -2617,7 +2774,31 @@ export component MainWindow inherits Window {
                                 Text {
                                     text: list-row.source;
                                     font-size: 11px; color: WorkbenchStyle.muted-text;
+                                    vertical-alignment: center;
+                                }
+                                if !connection.incoming && list-row.ip-geo-text != "": Text {
+                                    text: "·  " + list-row.ip-geo-text;
+                                    font-size: 11px;
+                                    color: UiTheme.pick(#475569, #94a3b8);
                                     vertical-alignment: center; overflow: elide;
+                                }
+                                if !connection.incoming && connection.telemetry-text != "": Rectangle {
+                                    width: tele-txt.preferred-width + (connection.telemetry-warning > 0 ? 10px : 4px);
+                                    height: 16px; y: 1px; border-radius: 4px;
+                                    background: connection.telemetry-warning == 2 ? UiTheme.pick(#fee2e2, #4c1d24)
+                                        : connection.telemetry-warning == 1 ? UiTheme.pick(#fef3c7, #4a3514)
+                                        : transparent;
+                                    tele-txt := Text {
+                                        x: connection.telemetry-warning > 0 ? 5px : 2px;
+                                        width: self.preferred-width; height: parent.height;
+                                        text: (connection.telemetry-warning > 0 ? "" : "· ") + connection.telemetry-text;
+                                        font-size: 10.5px;
+                                        font-weight: connection.telemetry-warning > 0 ? 600 : 400;
+                                        color: connection.telemetry-warning == 2 ? UiTheme.pick(#b91c1c, #fca5a5)
+                                            : connection.telemetry-warning == 1 ? UiTheme.pick(#b45309, #fbbf24)
+                                            : WorkbenchStyle.muted-text;
+                                        vertical-alignment: center;
+                                    }
                                 }
                                 if connection.incoming && connection.last-connected != "": Text {
                                     text: "· " + connection.last-connected;
@@ -2626,12 +2807,26 @@ export component MainWindow inherits Window {
                                 }
                             }
 
-                            // Right Quick Actions: View Only, Connect/Disconnect, More (...)
+                            // Right Quick Actions: Terminal, View Only, Connect/Disconnect, More (...)
                             row-controls := HorizontalLayout {
                                 x: parent.width - self.width - 10px;
-                                y: 15px; height: 24px;
-                                width: connection.incoming ? 30px : 106px;
+                                y: 17px; height: 24px;
+                                width: connection.incoming ? 30px : (connection.lan ? 106px : 142px);
                                 spacing: 6px; alignment: end;
+                                if !connection.incoming && !connection.lan: RecentActionButton {
+                                    soft: true;
+                                    width: 30px;
+                                    normal-background: UiTheme.pick(#eff3f8, ControlStyle.surface);
+                                    hover-background: UiTheme.pick(#e2e9f2, ControlStyle.hover);
+                                    pressed-background: UiTheme.pick(#d2ddea, ControlStyle.pressed);
+                                    icon: FontAwesomeIcons.terminal;
+                                    icon-size: 12px;
+                                    tooltip: root.zh-locale ? "远程命令行" : "Remote Terminal";
+                                    clicked => {
+                                        root.copy-feedback = CopyFeedback.idle;
+                                        root.open-batch-ops(connection.remote-id, 0);
+                                    }
+                                }
                                 if !connection.incoming: RecentActionButton {
                                     soft: true;
                                     normal-background: UiTheme.pick(#eff3f8, ControlStyle.surface);
@@ -2666,7 +2861,7 @@ export component MainWindow inherits Window {
                                     compact-menu: true;
                                     enabled: !root.gallery-mode;
                                     text: GalleryStrings.texts[94];
-                                    menu-width: connection.incoming ? (root.compact-language ? 116px : 156px) : (root.compact-language ? 142px : 250px);
+                                    menu-width: connection.incoming ? (root.compact-language ? 116px : 156px) : (root.compact-language ? 148px : 250px);
                                     private property <[GalleryMenuItem]> incoming-actions: [
                                         {label: GalleryStrings.texts[35], enabled: true},
                                         {label: GalleryStrings.texts[95], enabled: true},
@@ -2674,6 +2869,7 @@ export component MainWindow inherits Window {
                                     private property <[GalleryMenuItem]> outgoing-actions: [
                                         {label: GalleryStrings.texts[35], enabled: true},
                                         {label: GalleryStrings.texts[30], enabled: true},
+                                        {label: root.zh-locale ? "远程命令行" : "Remote Terminal", enabled: !connection.lan},
                                         {label: GalleryStrings.texts[251], enabled: true},
                                         {label: GalleryStrings.texts[252],
                                          enabled: connection.platform == "windows" || connection.platform == "linux" || connection.platform == "unknown",
@@ -2684,8 +2880,9 @@ export component MainWindow inherits Window {
                                     items: connection.incoming ? self.incoming-actions : self.outgoing-actions;
                                     item-icons: [FontAwesomeIcons.pen,
                                         connection.incoming ? FontAwesomeIcons.trash-can : FontAwesomeIcons.tags,
+                                        FontAwesomeIcons.terminal,
                                         FontAwesomeIcons.key, FontAwesomeIcons.lock, FontAwesomeIcons.signal, FontAwesomeIcons.trash-can];
-                                    destructive-index: connection.incoming ? 1 : 5;
+                                    destructive-index: connection.incoming ? 1 : 6;
                                     opened => { root.recent-tooltip-visible = false; root.copy-feedback = CopyFeedback.idle; }
                                     selected(action) => {
                                         root.copy-feedback = CopyFeedback.idle;
@@ -2697,12 +2894,14 @@ export component MainWindow inherits Window {
                                             root.delete-remote-id = connection.remote-id;
                                             root.delete-from-gallery = false;
                                             root.delete-open = true;
-                                        } else if (action == 2 || action == 3) && !connection.incoming {
-                                            root.edit-lock-password = action == 3;
-                                            root.edit-windows-lock = action == 3 && connection.platform == "windows";
+                                        } else if action == 2 && !connection.incoming && !connection.lan {
+                                            root.open-batch-ops(connection.remote-id, 0);
+                                        } else if (action == 3 || action == 4) && !connection.incoming {
+                                            root.edit-lock-password = action == 4;
+                                            root.edit-windows-lock = action == 4 && connection.platform == "windows";
                                             root.password-device-name = connection.display-name;
                                             root.password-device-id = connection.remote-id;
-                                        } else if action == 4 && !connection.incoming {
+                                        } else if action == 5 && !connection.incoming {
                                             WakeUi.action("open", connection.remote-id);
                                         } else if action == 1 && !connection.incoming {
                                             root.open-device-groups(connection.remote-id, connection.display-name, connection.endpoint);
@@ -3910,6 +4109,42 @@ export component MainWindow inherits Window {
         }
     }
 
+    // Batch Ops modal (Remote Terminal + Batch File Push).
+    if root.batch-ops-open: BatchOpsDialog {
+        width: parent.width; height: parent.height; z: 41;
+        zh-locale: root.zh-locale;
+        account-logged-in: root.account-logged-in;
+        active-tab <=> root.batch-ops-tab;
+        targets: root.batch-targets;
+        group-chips: root.batch-group-chips;
+        selected-count: root.batch-selected-count;
+        shell-index <=> root.batch-shell-index;
+        timeout-index <=> root.batch-timeout-index;
+        command-input <=> root.batch-command-input;
+        file-local-path <=> root.batch-file-local-path;
+        file-local-info <=> root.batch-file-local-info;
+        file-remote-dir <=> root.batch-file-remote-dir;
+        file-overwrite <=> root.batch-file-overwrite;
+        busy: root.batch-busy;
+        upload-progress: root.batch-upload-progress;
+        status-summary: root.batch-status-summary;
+        error-text: root.batch-error-text;
+        results: root.batch-results;
+        close-requested => { root.batch-ops-open = false; }
+        open-login-requested => {
+            root.batch-ops-open = false;
+            root.account-dialog-error = "";
+            root.account-register-mode = false;
+            root.account-dialog-open = true;
+        }
+        toggle-target(id) => { root.batch-toggle-target(id); }
+        select-group-targets(g) => { root.batch-select-group(g); }
+        run-command => { root.batch-run-command(); }
+        browse-file => { root.batch-browse-file(); }
+        run-file-push => { root.batch-run-file-push(); }
+        copy-output(txt) => { root.batch-copy-output(txt); }
+    }
+
     // Rename group modal.
     if root.password-device-id != "": FocusScope {
         width: parent.width; height: parent.height; z: 42;
@@ -4895,8 +5130,12 @@ export component MainWindow inherits Window {
                             }
                         }
                         SettingsGroup {
-                            title: GalleryStrings.texts[122]; rows: 2;
+                            title: GalleryStrings.texts[122]; rows: 3;
                             SettingsToggleRow { label: UiStrings.save-remote-previews; checked <=> root.save-remote-previews; }
+                            SettingsToggleRow {
+                                label: root.zh-locale ? "接收云端远程指令与批量文件分发" : "Accept remote commands & batch files";
+                                checked <=> root.remote-tasks-enabled;
+                            }
                             SettingsRow {
                                 label: UiStrings.file-save-path; enabled: !root.settings-session-active; divider: false;
                                 SettingsButton { x: parent.width - 116px; y: 4px; width: 104px; height: 28px; text: root.file-save-path == "" ? UiStrings.default-desktop : root.file-save-path; enabled: !root.settings-session-active; clicked => { root.browse-save-path(); } }

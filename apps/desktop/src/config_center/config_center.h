@@ -178,6 +178,7 @@ class ConfigCenter {
   int SetFileTransferSavePath(const std::string& path);
   int SetSyncServerUrl(const std::string& url);
   int SetRecentListView(bool list_view);
+  int SetRemoteTasksEnabled(bool enabled);
 
   // read config
 
@@ -245,6 +246,7 @@ class ConfigCenter {
   std::string GetFileTransferSavePath() const;
   std::string GetSyncServerUrl() const;
   bool IsRecentListView() const { return recent_list_view_.load(); }
+  bool IsRemoteTasksEnabled() const { return remote_tasks_enabled_.load(); }
 
   int Load(LoadMode mode = LoadMode::RepairFile);
   int Save();
@@ -333,6 +335,7 @@ class ConfigCenter {
   static constexpr const char* kDefaultSyncServerUrl = "https://desk.skyyzf.xin/sync";
   std::string sync_server_url_ = kDefaultSyncServerUrl;
   std::atomic<bool> recent_list_view_{true};
+  std::atomic<bool> remote_tasks_enabled_{true};
 };
 }  // namespace crossdesk
 #endif

@@ -1,0 +1,625 @@
+import { ScrollView } from "std-widgets.slint";
+import { UiTheme } from "ui_theme.slint";
+import { UiRadius } from "ui_radius.slint";
+import { FlatSurface, SurfaceSeparator, UiSurface } from "ui_surface.slint";
+import { WorkbenchButton, WorkbenchStyle } from "workbench_controls.slint";
+import { FontAwesomeIcons, PrimaryButton, SecondaryButton, ImGuiCheckBox, ControlStyle, ButtonStyle, DialogSurface } from "common.slint";
+
+export struct BatchTargetDevice {
+    remote-id: string,
+    display-name: string,
+    group-names: string,
+    online: bool,
+    platform: string,
+    selected: bool,
+}
+
+export struct BatchGroupChip {
+    name: string,
+    label: string,
+    online-count: int,
+}
+
+export struct BatchTaskResultItem {
+    task-id: string,
+    remote-id: string,
+    display-name: string,
+    status: string,      // pending | running | succeeded | failed | timeout
+    exit-code: int,
+    duration-ms: int,
+    stdout: string,
+    stderr: string,
+    saved-path: string,
+    error: string,
+}
+
+component SmallPillButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected: false;
+    in property <bool> enabled: true;
+    callback clicked;
+
+    width: lbl.preferred-width + 18px;
+    height: 24px;
+    border-radius: 12px;
+    background: !root.enabled ? ControlStyle.disabled
+        : root.selected ? UiTheme.pick(#1e293b, #3567db)
+        : touch.pressed ? ControlStyle.pressed
+        : touch.has-hover ? ControlStyle.hover : UiTheme.pick(#eef1f6, #2d3038);
+    animate background { duration: 100ms; }
+    lbl := Text {
+        x: 9px; width: self.preferred-width; height: parent.height;
+        text: root.text;
+        font-size: 11px;
+        font-weight: root.selected ? 600 : 500;
+        color: !root.enabled ? UiTheme.disabled-text : root.selected ? white : WorkbenchStyle.text;
+        vertical-alignment: center;
+    }
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component BatchOpsDialog inherits Rectangle {
+    in property <bool> zh-locale: true;
+    in property <bool> account-logged-in: false;
+    in-out property <int> active-tab: 0;  // 0 = Remote Command, 1 = Batch File Push
+    in property <[BatchTargetDevice]> targets;
+    in property <[BatchGroupChip]> group-chips;
+    in property <int> selected-count: 0;
+    in-out property <int> shell-index: 0;  // 0 = powershell, 1 = cmd, 2 = sh
+    in-out property <int> timeout-index: 0;  // 0 = 30s, 1 = 60s, 2 = 120s
+    in-out property <string> command-input: "";
+    in-out property <string> file-local-path: "";
+    in property <string> file-local-info: "";
+    in-out property <string> file-remote-dir: "C:\\CrossDesk\\inbox";
+    in-out property <bool> file-overwrite: true;
+    in property <bool> busy: false;
+    in property <int> upload-progress: 0;
+    in property <string> status-summary: "";
+    in property <string> error-text: "";
+    in property <[BatchTaskResultItem]> results;
+
+    callback close-requested();
+    callback open-login-requested();
+    callback toggle-target(string);
+    callback select-group-targets(string);  // "__online__" | "__clear__" | group name
+    callback run-command();
+    callback browse-file();
+    callback run-file-push();
+    callback copy-output(string);
+
+    background: #00000066;
+
+    TouchArea {
+        clicked => { if !root.busy { root.close-requested(); } }
+    }
+
+    DialogSurface {
+        width: min(parent.width - 36px, 840px);
+        height: min(parent.height - 32px, 596px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: UiTheme.surface;
+        outline-color: UiSurface.edge;
+        clip: true;
+
+        TouchArea { scroll-event(e) => { accept } }
+
+        // Header bar
+        Rectangle {
+            x: 0px; y: 0px; width: parent.width; height: 52px;
+            background: UiTheme.pick(#f7f9fc, #23262d);
+            HorizontalLayout {
+                x: 18px; y: 10px; width: parent.width - 36px; height: 32px;
+                spacing: 12px; alignment: space-between;
+                HorizontalLayout {
+                    spacing: 10px; alignment: start;
+                    Rectangle {
+                        width: 28px; height: 28px; y: 2px; border-radius: 7px;
+                        background: UiTheme.pick(#dbeafe, #253b61);
+                        Text {
+                            text: FontAwesomeIcons.terminal;
+                            font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 13px;
+                            color: UiTheme.pick(#1d4ed8, #93c5fd);
+                            horizontal-alignment: center; vertical-alignment: center;
+                        }
+                    }
+                    Text {
+                        text: root.zh-locale ? "批量工具 · 远程终端 & 文件分发" : "Batch Ops · Terminal & File Push";
+                        font-size: 15px; font-weight: 600; color: WorkbenchStyle.text;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Tab Switcher + Close
+                HorizontalLayout {
+                    spacing: 8px; alignment: end;
+                    FlatSurface {
+                        width: 224px; height: 30px; y: 1px;
+                        border-radius: UiRadius.control;
+                        background: UiTheme.pick(#e8edf4, #1b1d22);
+                        outline-color: UiSurface.edge;
+                        HorizontalLayout {
+                            padding: 2px; spacing: 2px;
+                            for tab in [
+                                {idx: 0, label: root.zh-locale ? "远程命令行" : "Terminal"},
+                                {idx: 1, label: root.zh-locale ? "批量分发文件" : "File Push"},
+                            ]: Rectangle {
+                                horizontal-stretch: 1;
+                                border-radius: UiRadius.control;
+                                background: root.active-tab == tab.idx ? UiTheme.surface : transparent;
+                                Text {
+                                    text: tab.label;
+                                    font-size: 12px;
+                                    font-weight: root.active-tab == tab.idx ? 600 : 500;
+                                    color: root.active-tab == tab.idx ? WorkbenchStyle.text : WorkbenchStyle.muted-text;
+                                    horizontal-alignment: center; vertical-alignment: center;
+                                }
+                                TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => { root.active-tab = tab.idx; }
+                                }
+                            }
+                        }
+                    }
+                    WorkbenchButton {
+                        width: 28px; height: 28px; y: 2px;
+                        quiet: true;
+                        icon: FontAwesomeIcons.xmark;
+                        enabled: !root.busy;
+                        clicked => { root.close-requested(); }
+                    }
+                }
+            }
+            SurfaceSeparator { x: 0px; y: parent.height - 1px; width: parent.width; outline-color: UiSurface.separator; }
+        }
+
+        // Not logged in state
+        if !root.account-logged-in: VerticalLayout {
+            x: 40px; y: 160px; width: parent.width - 80px; spacing: 14px; alignment: center;
+            Text {
+                text: root.zh-locale ? "请先登录云端同步账号" : "Sign in to your cloud account first";
+                font-size: 16px; font-weight: 600; color: WorkbenchStyle.text;
+                horizontal-alignment: center;
+            }
+            Text {
+                text: root.zh-locale
+                    ? "远程命令行和批量文件分发基于加密云端指令队列，锁屏状态下也可直接获取输出与送达文件。"
+                    : "Remote commands and batch file delivery use the encrypted cloud task queue, even on locked desktops.";
+                font-size: 12px; color: WorkbenchStyle.muted-text;
+                wrap: word-wrap; horizontal-alignment: center;
+            }
+            HorizontalLayout {
+                alignment: center;
+                PrimaryButton {
+                    width: 140px;
+                    text: root.zh-locale ? "去登录账号" : "Sign In";
+                    clicked => { root.open-login-requested(); }
+                }
+            }
+        }
+
+        // Logged-in workspace
+        if root.account-logged-in: Rectangle {
+            x: 18px; y: 62px;
+            width: parent.width - 36px;
+            height: parent.height - 74px;
+
+            // 1. Target selection panel
+            FlatSurface {
+                x: 0px; y: 0px;
+                width: parent.width; height: 112px;
+                background: UiTheme.pick(#f8fafc, #24272f);
+                outline-color: UiSurface.edge;
+                border-radius: UiRadius.surface;
+
+                // Quick group select bar
+                HorizontalLayout {
+                    x: 12px; y: 8px; width: parent.width - 24px; height: 24px;
+                    spacing: 6px; alignment: start;
+                    Text {
+                        text: root.zh-locale ? "目标设备" : "Targets";
+                        font-size: 12px; font-weight: 600; color: WorkbenchStyle.text;
+                        vertical-alignment: center;
+                    }
+                    Rectangle {
+                        width: cnt-lbl.preferred-width + 14px; height: 20px; y: 2px; border-radius: 10px;
+                        background: root.selected-count > 0 ? UiTheme.pick(#dbeafe, #253b61) : UiTheme.pick(#e8ecf2, #323640);
+                        cnt-lbl := Text {
+                            x: 7px; width: self.preferred-width; height: parent.height;
+                            text: root.zh-locale ? ("已选 " + root.selected-count + " 台") : (root.selected-count + " selected");
+                            font-size: 10px; font-weight: 600;
+                            color: root.selected-count > 0 ? UiTheme.pick(#1d4ed8, #93c5fd) : WorkbenchStyle.muted-text;
+                            vertical-alignment: center;
+                        }
+                    }
+                    SmallPillButton {
+                        text: root.zh-locale ? "全选在线" : "All Online";
+                        clicked => { root.select-group-targets("__online__"); }
+                    }
+                    for grp in root.group-chips: SmallPillButton {
+                        text: grp.label + " (" + grp.online-count + ")";
+                        clicked => { root.select-group-targets(grp.name); }
+                    }
+                    SmallPillButton {
+                        text: root.zh-locale ? "清空" : "Clear";
+                        clicked => { root.select-group-targets("__clear__"); }
+                    }
+                }
+
+                // Scrollable device selector strip
+                target-scroll := ScrollView {
+                    x: 10px; y: 38px;
+                    width: parent.width - 20px; height: 66px;
+                    horizontal-scrollbar-policy: as-needed;
+                    vertical-scrollbar-policy: always-off;
+                    content-width: target-row.preferred-width;
+                    content-height: 54px;
+                    target-row := HorizontalLayout {
+                        y: 4px; height: 48px; spacing: 8px; alignment: start;
+                        for dev in root.targets: FlatSurface {
+                            width: max(136px, dev-name.preferred-width + 44px);
+                            height: 46px;
+                            border-radius: UiRadius.control;
+                            background: dev.selected ? UiTheme.pick(#eaf2ff, #263959) : UiTheme.surface;
+                            outline-color: dev.selected ? UiTheme.pick(#3b82f6, #60a5fa) : UiSurface.edge;
+                            outline-focused: dev.selected;
+                            TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { root.toggle-target(dev.remote-id); }
+                            }
+                            Rectangle {
+                                x: 10px; y: 11px; width: 7px; height: 7px; border-radius: 3.5px;
+                                background: dev.online ? WorkbenchStyle.success : #94a3b8;
+                            }
+                            dev-name := Text {
+                                x: 22px; y: 6px; width: parent.width - 42px; height: 18px;
+                                text: dev.display-name;
+                                font-size: 12px; font-weight: dev.selected ? 600 : 500;
+                                color: WorkbenchStyle.text;
+                                vertical-alignment: center; overflow: elide;
+                            }
+                            Text {
+                                x: 22px; y: 24px; width: parent.width - 30px; height: 16px;
+                                text: dev.group-names != "" ? (dev.remote-id + " · " + dev.group-names) : dev.remote-id;
+                                font-size: 10px; color: WorkbenchStyle.muted-text;
+                                vertical-alignment: center; overflow: elide;
+                            }
+                            if dev.selected: Text {
+                                x: parent.width - 20px; y: 8px; width: 14px; height: 14px;
+                                text: FontAwesomeIcons.check;
+                                font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 10px;
+                                color: UiTheme.pick(#2563eb, #93c5fd);
+                                horizontal-alignment: center; vertical-alignment: center;
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2A. Command Input Panel
+            if root.active-tab == 0: Rectangle {
+                x: 0px; y: 122px; width: parent.width; height: 92px;
+                // Shell, timeout & quick presets row
+                HorizontalLayout {
+                    x: 0px; y: 0px; width: parent.width; height: 26px;
+                    spacing: 6px; alignment: start;
+                    for sh in [
+                        {idx: 0, label: "PowerShell"},
+                        {idx: 1, label: "CMD"},
+                        {idx: 2, label: "Shell"},
+                    ]: SmallPillButton {
+                        text: sh.label;
+                        selected: root.shell-index == sh.idx;
+                        clicked => { root.shell-index = sh.idx; }
+                    }
+                    Rectangle { width: 1px; height: 16px; y: 4px; background: UiSurface.separator; }
+                    for preset in [
+                        {label: root.zh-locale ? "查看进程" : "Processes", cmd: "Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First 12 Name,Id,@{N='MB';E={[math]::Round($_.WorkingSet64/1MB,1)}}"},
+                        {label: root.zh-locale ? "查看网络" : "Network", cmd: "ipconfig /all | Select-String 'IPv4|DNS|Adapter'"},
+                        {label: root.zh-locale ? "磁盘空间" : "Disk Free", cmd: "Get-PSDrive -PSProvider FileSystem | Select-Object Name,@{N='FreeGB';E={[math]::Round($_.Free/1GB,1)}},@{N='UsedGB';E={[math]::Round($_.Used/1GB,1)}}"},
+                        {label: root.zh-locale ? "系统信息" : "Host Info", cmd: "hostname; whoami; (Get-CimInstance Win32_OperatingSystem).Caption"},
+                    ]: SmallPillButton {
+                        text: preset.label;
+                        clicked => {
+                            root.shell-index = 0;
+                            root.command-input = preset.cmd;
+                        }
+                    }
+                }
+
+                // Command input box + Execute button
+                HorizontalLayout {
+                    x: 0px; y: 34px; width: parent.width; height: 38px;
+                    spacing: 10px;
+                    FlatSurface {
+                        horizontal-stretch: 1; height: 38px;
+                        border-radius: UiRadius.control;
+                        background: cmd-edit.has-focus ? ControlStyle.input-focused : ControlStyle.input-surface;
+                        outline-color: cmd-edit.has-focus ? UiSurface.focus : UiSurface.edge;
+                        outline-focused: cmd-edit.has-focus;
+                        clip: true;
+                        cmd-edit := TextInput {
+                            x: 12px; y: 0px; width: parent.width - 24px; height: parent.height;
+                            text <=> root.command-input;
+                            single-line: true;
+                            font-size: 12px;
+                            color: WorkbenchStyle.text;
+                            vertical-alignment: center;
+                            accepted => {
+                                if !root.busy && root.selected-count > 0 && root.command-input != "" {
+                                    root.run-command();
+                                }
+                            }
+                        }
+                        if root.command-input == "": Text {
+                            x: 12px; width: parent.width - 24px; height: parent.height;
+                            text: root.zh-locale ? "输入要在所选设备上执行的命令，例如 hostname / Get-Process / dir C:\\..." : "Enter command to run on selected devices...";
+                            font-size: 12px; color: ControlStyle.input-placeholder;
+                            vertical-alignment: center; overflow: elide;
+                        }
+                    }
+                    PrimaryButton {
+                        width: 104px; height: 38px;
+                        text: root.busy ? (root.zh-locale ? "下发中…" : "Sending...") : (root.zh-locale ? "批量执行" : "Execute");
+                        enabled: !root.busy && root.selected-count > 0 && root.command-input != "";
+                        clicked => { root.run-command(); }
+                    }
+                }
+
+                // Status / error hint line
+                HorizontalLayout {
+                    x: 0px; y: 74px; width: parent.width; height: 18px;
+                    spacing: 8px; alignment: space-between;
+                    Text {
+                        text: root.error-text != "" ? root.error-text : root.status-summary;
+                        font-size: 11px;
+                        color: root.error-text != "" ? UiTheme.error-text(#be3d42) : WorkbenchStyle.muted-text;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    Text {
+                        text: root.zh-locale ? "静默后台执行 · 锁屏可用" : "Silent background execution · Works while locked";
+                        font-size: 10px; color: WorkbenchStyle.muted-text;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // 2B. File Push Panel
+            if root.active-tab == 1: Rectangle {
+                x: 0px; y: 122px; width: parent.width; height: 96px;
+                HorizontalLayout {
+                    x: 0px; y: 0px; width: parent.width; height: 34px;
+                    spacing: 8px;
+                    FlatSurface {
+                        horizontal-stretch: 1; height: 34px;
+                        border-radius: UiRadius.control;
+                        background: ControlStyle.input-surface;
+                        outline-color: UiSurface.edge;
+                        Text {
+                            x: 12px; width: parent.width - 24px; height: parent.height;
+                            text: root.file-local-path != ""
+                                ? (root.file-local-path + (root.file-local-info != "" ? "  (" + root.file-local-info + ")" : ""))
+                                : (root.zh-locale ? "请选择要批量分发的本机文件（最大 200 MB）" : "Choose a local file to distribute (max 200 MB)");
+                            font-size: 12px;
+                            color: root.file-local-path != "" ? WorkbenchStyle.text : ControlStyle.input-placeholder;
+                            vertical-alignment: center; overflow: elide;
+                        }
+                    }
+                    SecondaryButton {
+                        width: 96px; height: 34px;
+                        text: root.zh-locale ? "选择文件" : "Browse...";
+                        enabled: !root.busy;
+                        clicked => { root.browse-file(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    x: 0px; y: 42px; width: parent.width; height: 34px;
+                    spacing: 10px;
+                    Text {
+                        text: root.zh-locale ? "远端目录" : "Target Dir";
+                        font-size: 12px; color: WorkbenchStyle.muted-text;
+                        vertical-alignment: center;
+                    }
+                    FlatSurface {
+                        horizontal-stretch: 1; height: 34px;
+                        border-radius: UiRadius.control;
+                        background: dir-edit.has-focus ? ControlStyle.input-focused : ControlStyle.input-surface;
+                        outline-color: dir-edit.has-focus ? UiSurface.focus : UiSurface.edge;
+                        outline-focused: dir-edit.has-focus;
+                        clip: true;
+                        dir-edit := TextInput {
+                            x: 10px; width: parent.width - 20px; height: parent.height;
+                            text <=> root.file-remote-dir;
+                            single-line: true; font-size: 12px;
+                            color: WorkbenchStyle.text; vertical-alignment: center;
+                        }
+                    }
+                    HorizontalLayout {
+                        width: root.zh-locale ? 78px : 84px;
+                        horizontal-stretch: 0;
+                        spacing: 6px; alignment: start;
+                        ImGuiCheckBox {
+                            y: 6px;
+                            checked <=> root.file-overwrite;
+                            enabled: !root.busy;
+                        }
+                        Text {
+                            text: root.zh-locale ? "覆盖同名" : "Overwrite";
+                            font-size: 11px; color: WorkbenchStyle.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                    PrimaryButton {
+                        width: 104px; height: 34px;
+                        text: root.busy ? (root.upload-progress > 0 && root.upload-progress < 100
+                            ? (root.upload-progress + "%") : (root.zh-locale ? "分发中…" : "Pushing..."))
+                            : (root.zh-locale ? "批量分发" : "Push File");
+                        enabled: !root.busy && root.selected-count > 0 && root.file-local-path != "";
+                        clicked => { root.run-file-push(); }
+                    }
+                }
+
+                HorizontalLayout {
+                    x: 0px; y: 79px; width: parent.width; height: 17px;
+                    spacing: 8px; alignment: space-between;
+                    Text {
+                        text: root.error-text != "" ? root.error-text : root.status-summary;
+                        font-size: 11px;
+                        color: root.error-text != "" ? UiTheme.error-text(#be3d42) : WorkbenchStyle.muted-text;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    Text {
+                        text: root.zh-locale ? "HTTPS 加密中转 · SHA-256 校验 · 2 小时自动清理" : "HTTPS relay · SHA-256 verified · Auto-cleaned in 2h";
+                        font-size: 10px; color: WorkbenchStyle.muted-text;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            // 3. Per-device Live Execution / Transfer Results Panel
+            FlatSurface {
+                x: 0px; y: 224px;
+                width: parent.width;
+                height: max(120px, parent.height - 224px);
+                background: UiTheme.pick(#f8fafc, #1c1f26);
+                outline-color: UiSurface.edge;
+                border-radius: UiRadius.surface;
+                clip: true;
+
+                if root.results.length == 0: Text {
+                    width: parent.width; height: parent.height;
+                    text: root.active-tab == 0
+                        ? (root.zh-locale ? "选择目标设备并执行命令后，这里将按设备实时展示 stdout / stderr 输出。" : "Select targets and execute a command to view live stdout / stderr here.")
+                        : (root.zh-locale ? "选择目标设备和本机文件并点击「批量分发」，这里将实时展示每台设备的接收与 SHA-256 校验结果。" : "Select targets and push a file to monitor delivery and SHA-256 verification here.");
+                    font-size: 12px; color: WorkbenchStyle.muted-text;
+                    horizontal-alignment: center; vertical-alignment: center;
+                    wrap: word-wrap;
+                }
+
+                if root.results.length > 0: results-scroll := ScrollView {
+                    x: 6px; y: 6px;
+                    width: parent.width - 12px;
+                    height: parent.height - 12px;
+                    content-width: self.visible-width;
+                    content-height: results-col.preferred-height;
+                    horizontal-scrollbar-policy: always-off;
+                    vertical-scrollbar-policy: as-needed;
+
+                    results-col := VerticalLayout {
+                        width: results-scroll.content-width;
+                        padding: 4px; spacing: 8px;
+                        for res in root.results: res-card := FlatSurface {
+                            private property <bool> is-ok: res.status == "succeeded";
+                            private property <bool> is-fail: res.status == "failed" || res.status == "timeout";
+                            private property <bool> is-running: res.status == "running";
+                            private property <string> status-label:
+                                res.status == "succeeded" ? (root.zh-locale ? "成功" : "Done")
+                                : res.status == "running" ? (root.zh-locale ? "运行中…" : "Running...")
+                                : res.status == "timeout" ? (root.zh-locale ? "超时" : "Timeout")
+                                : res.status == "failed" ? (root.zh-locale ? "失败" : "Failed")
+                                : (root.zh-locale ? "等待领取" : "Pending");
+                            background: UiTheme.surface;
+                            outline-color: self.is-fail ? UiTheme.pick(#fca5a5, #7f1d1d)
+                                : self.is-ok ? UiTheme.pick(#86efac, #14532d) : UiSurface.edge;
+                            border-radius: UiRadius.control;
+
+                            VerticalLayout {
+                                padding: 10px; spacing: 6px;
+                                HorizontalLayout {
+                                    height: 22px; spacing: 8px; alignment: space-between;
+                                    HorizontalLayout {
+                                        spacing: 8px; alignment: start;
+                                        Text {
+                                            text: res.display-name;
+                                            font-size: 12px; font-weight: 600; color: WorkbenchStyle.text;
+                                            vertical-alignment: center;
+                                        }
+                                        Text {
+                                            text: res.remote-id;
+                                            font-size: 11px; color: WorkbenchStyle.muted-text;
+                                            vertical-alignment: center;
+                                        }
+                                        Rectangle {
+                                            width: st-txt.preferred-width + 12px; height: 18px; y: 2px; border-radius: 4px;
+                                            background: res-card.is-ok ? UiTheme.success-fill(#e6f7ee)
+                                                : res-card.is-fail ? UiTheme.pick(#fee2e2, #4c1d24)
+                                                : res-card.is-running ? UiTheme.pick(#dbeafe, #1e3a5f)
+                                                : UiTheme.pick(#eef1f5, #32353d);
+                                            st-txt := Text {
+                                                x: 6px; width: self.preferred-width; height: parent.height;
+                                                text: res-card.status-label;
+                                                font-size: 10px; font-weight: 600;
+                                                color: res-card.is-ok ? WorkbenchStyle.success
+                                                    : res-card.is-fail ? UiTheme.error-text(#be3d42)
+                                                    : res-card.is-running ? UiTheme.pick(#1d4ed8, #93c5fd)
+                                                    : WorkbenchStyle.muted-text;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+                                        if res.duration-ms > 0: Text {
+                                            text: res.duration-ms + " ms" + (res.saved-path == "" ? (" · exit " + res.exit-code) : "");
+                                            font-size: 10px; color: WorkbenchStyle.muted-text;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                    if res.stdout != "" || res.stderr != "" || res.saved-path != "": WorkbenchButton {
+                                        height: 22px; width: 64px;
+                                        text: root.zh-locale ? "复制" : "Copy";
+                                        text-size: 10px;
+                                        clicked => {
+                                            root.copy-output(res.saved-path != "" ? res.saved-path
+                                                : res.stderr != "" ? (res.stdout != "" ? res.stdout + "\n" + res.stderr : res.stderr)
+                                                : res.stdout);
+                                        }
+                                    }
+                                }
+
+                                if res.saved-path != "": Text {
+                                    text: (root.zh-locale ? "已保存至：" : "Saved to: ") + res.saved-path;
+                                    font-size: 11px; color: WorkbenchStyle.success;
+                                    wrap: word-wrap;
+                                }
+                                if res.stdout != "": Rectangle {
+                                    border-radius: 4px;
+                                    background: UiTheme.pick(#f3f6fa, #181b21);
+                                    VerticalLayout {
+                                        padding: 8px;
+                                        Text {
+                                            text: res.stdout;
+                                            font-size: 11px;
+                                            color: WorkbenchStyle.text;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                                if res.stderr != "": Rectangle {
+                                    border-radius: 4px;
+                                    background: UiTheme.pick(#fef2f2, #2c191d);
+                                    VerticalLayout {
+                                        padding: 8px;
+                                        Text {
+                                            text: res.stderr;
+                                            font-size: 11px;
+                                            color: UiTheme.error-text(#b91c1c);
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                                if res.error != "": Text {
+                                    text: (root.zh-locale ? "错误：" : "Error: ") + res.error;
+                                    font-size: 11px; color: UiTheme.error-text(#be3d42);
+                                    wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -9,9 +9,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <functional>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -24,6 +26,8 @@
 #include "runtime/cursor_state_provider.h"
 #include "runtime/cursor_image.h"
 #include "runtime/gui_runtime.h"
+#include "runtime/remote_ops.h"
+#include "runtime/system_telemetry.h"
 #if CROSSDESK_HAS_DEVICE_CLI
 #include "cli/device_cli.h"
 #endif
@@ -90,7 +94,14 @@ private:
   void BindStreamCallbacks(StreamHost& host);
   void InitializeStreamHost(StreamHost& host, StreamView& initial_view);
   void SwitchActiveStreamTab(const std::string& target_id);
+  bool HandleStreamTabShortcut(int action);
   void CloseStreamTab(const std::string& id);
+  void ConnectGroupAll(int group_index);
+  void TickGroupConnectQueue();
+  void OpenBatchOps(const std::string& preselect_id, int initial_tab);
+  void SyncBatchOpsTargets();
+  void TickRemoteOps();
+  void ApplyBatchSnapshot(const RemoteOpsEngine::BatchSnapshot& snap);
   void SyncStreamSessionTabs();
   std::string FormatSessionTabLabel(const StreamView& view, std::string* tooltip_out = nullptr);
   void PresentStreamHostWindow(StreamHost& host);
@@ -363,6 +374,16 @@ private:
   std::atomic<bool> video_present_enabled_{false};
   SignalConnectionIndicator signal_connection_indicator_;
   AccountSyncClient account_sync_;
+  SystemTelemetryCollector telemetry_collector_;
+  RemoteOpsEngine remote_ops_;
+  std::deque<std::string> group_connect_queue_;
+  std::chrono::steady_clock::time_point next_group_connect_at_{};
+  std::set<std::string> batch_selected_ids_;
+  std::string active_batch_id_;
+  bool active_batch_is_file_push_ = false;
+  bool active_batch_has_pending_ = false;
+  std::chrono::steady_clock::time_point next_batch_poll_at_{};
+  std::string last_agent_config_sig_;
   bool account_sync_dirty_ = false;
   bool applying_cloud_sync_ = false;
   bool account_sync_initial_done_ = false;

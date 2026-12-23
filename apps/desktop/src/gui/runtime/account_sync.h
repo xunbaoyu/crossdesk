@@ -42,6 +42,28 @@ class AccountSyncClient {
     int64_t last_heartbeat_at = 0;
     int64_t updated_at = 0;
     bool deleted = false;
+    std::string public_ip;
+    std::string ip_location;
+    double cpu_percent = -1.0;
+    double mem_percent = -1.0;
+    double mem_used_gb = -1.0;
+    double mem_total_gb = -1.0;
+    double disk_free_gb = -1.0;
+    double disk_total_gb = -1.0;
+    std::string app_version;
+  };
+
+  struct DeviceCloudMeta {
+    bool online_heartbeat = false;
+    std::string public_ip;
+    std::string ip_location;
+    double cpu_percent = -1.0;
+    double mem_percent = -1.0;
+    double mem_used_gb = -1.0;
+    double mem_total_gb = -1.0;
+    double disk_free_gb = -1.0;
+    double disk_total_gb = -1.0;
+    std::string app_version;
   };
 
   struct SelfDeviceInfo {
@@ -49,6 +71,13 @@ class AccountSyncClient {
     std::string host_name;
     std::string platform = "unknown";
     std::string password;
+    double cpu_percent = -1.0;
+    double mem_percent = -1.0;
+    double mem_used_gb = -1.0;
+    double mem_total_gb = -1.0;
+    double disk_free_gb = -1.0;
+    double disk_total_gb = -1.0;
+    std::string app_version;
   };
 
   struct SyncRequest {
@@ -89,6 +118,7 @@ class AccountSyncClient {
 
   bool IsLoggedIn() const;
   std::string Username() const;
+  std::string AuthToken() const;
   bool IsBusy() const { return busy_.load(); }
   int64_t LastSyncTime() const { return last_sync_time_.load(); }
   std::string LastError() const;
@@ -129,6 +159,10 @@ class AccountSyncClient {
   void UpdateHeartbeatOnline(const std::string& server_key,
                              const std::unordered_map<std::string, bool>& online_map);
   bool IsHeartbeatOnline(const std::string& server_key, const std::string& remote_id) const;
+  void UpdateDeviceCloudMeta(const std::string& server_key,
+                             const std::unordered_map<std::string, DeviceCloudMeta>& meta_map);
+  std::optional<DeviceCloudMeta> GetDeviceCloudMeta(const std::string& server_key,
+                                                    const std::string& remote_id) const;
   void ClearHeartbeatOnline();
 
   static std::string LocalHostName();
@@ -169,6 +203,7 @@ class AccountSyncClient {
   std::map<std::string, std::map<std::string, int64_t>> deleted_groups_;
   std::string heartbeat_server_key_;
   std::unordered_map<std::string, bool> heartbeat_online_;
+  std::unordered_map<std::string, DeviceCloudMeta> device_cloud_meta_;
 
   std::atomic<bool> busy_{false};
   std::atomic<int64_t> last_sync_time_{0};

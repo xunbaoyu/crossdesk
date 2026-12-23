@@ -179,6 +179,55 @@ void KeyboardController::SendCapturedEvent(const CapturedKeyboardQueue::Event& e
   }
 #endif
   const auto& key = event.key;
+  if (event.text.empty() && key.is_down && tab_shortcut_handler_) {
+    bool ctrl_held = false;
+    bool alt_held = false;
+    bool shift_held = false;
+    bool meta_held = false;
+    {
+      std::lock_guard lock(pressed_keys_mutex_);
+#ifdef __APPLE__
+      ctrl_held = modifier_holds_.Local(0xA2) || modifier_holds_.Local(0xA3) ||
+                  pressed_keys_.count({0x11, false}) != 0 ||
+                  pressed_keys_.count({0xA2, false}) != 0 ||
+                  pressed_keys_.count({0xA3, false}) != 0;
+      meta_held = modifier_holds_.Local(0x5B) || modifier_holds_.Local(0x5C) ||
+                  pressed_keys_.count({0x5B, false}) != 0 ||
+                  pressed_keys_.count({0x5C, false}) != 0;
+      alt_held = modifier_holds_.Local(0xA4) || modifier_holds_.Local(0xA5) ||
+                 pressed_keys_.count({0x12, false}) != 0 ||
+                 pressed_keys_.count({0xA4, false}) != 0 ||
+                 pressed_keys_.count({0xA5, false}) != 0;
+      shift_held = modifier_holds_.Local(0xA0) || modifier_holds_.Local(0xA1) ||
+                   pressed_keys_.count({0x10, false}) != 0 ||
+                   pressed_keys_.count({0xA0, false}) != 0 ||
+                   pressed_keys_.count({0xA1, false}) != 0;
+#else
+      ctrl_held = pressed_keys_.count({0x11, false}) != 0 ||
+                  pressed_keys_.count({0xA2, false}) != 0 ||
+                  pressed_keys_.count({0xA3, false}) != 0;
+      alt_held = pressed_keys_.count({0x12, false}) != 0 ||
+                 pressed_keys_.count({0xA4, false}) != 0 ||
+                 pressed_keys_.count({0xA5, false}) != 0;
+      shift_held = pressed_keys_.count({0x10, false}) != 0 ||
+                   pressed_keys_.count({0xA0, false}) != 0 ||
+                   pressed_keys_.count({0xA1, false}) != 0;
+#endif
+    }
+    const bool has_switch_mod = (ctrl_held || meta_held) && !alt_held;
+    if (has_switch_mod) {
+      int action = -999;
+      if (key.key_code == 0x09) {  // VK_TAB
+        action = shift_held ? -1 : -2;
+      } else if (!shift_held && key.key_code >= '1' && key.key_code <= '9') {
+        action = key.key_code - '1';
+      }
+      if (action != -999 && tab_shortcut_handler_(action)) {
+        ForceReleasePressedKeys();
+        return;
+      }
+    }
+  }
   if (event.text.empty())
     SendKeyCommand(key.key_code, key.is_down, key.scan_code, key.extended, key.preserve_metadata);
   else

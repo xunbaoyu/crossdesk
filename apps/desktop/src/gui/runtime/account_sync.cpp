@@ -129,6 +129,11 @@ std::string AccountSyncClient::Username() const {
   return username_;
 }
 
+std::string AccountSyncClient::AuthToken() const {
+  std::lock_guard lock(state_mutex_);
+  return token_;
+}
+
 std::string AccountSyncClient::LastError() const {
   std::lock_guard lock(state_mutex_);
   return last_error_;
@@ -407,9 +412,29 @@ bool AccountSyncClient::IsHeartbeatOnline(const std::string& server_key,
   return it != heartbeat_online_.end() && it->second;
 }
 
+void AccountSyncClient::UpdateDeviceCloudMeta(
+    const std::string& server_key,
+    const std::unordered_map<std::string, DeviceCloudMeta>& meta_map) {
+  const auto key = NormalizeServerKey(server_key);
+  std::lock_guard lock(state_mutex_);
+  heartbeat_server_key_ = key;
+  device_cloud_meta_ = meta_map;
+}
+
+std::optional<AccountSyncClient::DeviceCloudMeta> AccountSyncClient::GetDeviceCloudMeta(
+    const std::string& server_key, const std::string& remote_id) const {
+  const auto key = NormalizeServerKey(server_key);
+  std::lock_guard lock(state_mutex_);
+  if (heartbeat_server_key_ != key) return std::nullopt;
+  const auto it = device_cloud_meta_.find(remote_id);
+  if (it == device_cloud_meta_.end()) return std::nullopt;
+  return it->second;
+}
+
 void AccountSyncClient::ClearHeartbeatOnline() {
   std::lock_guard lock(state_mutex_);
   heartbeat_online_.clear();
+  device_cloud_meta_.clear();
 }
 
 void AccountSyncClient::LoadStateLocked() {
@@ -628,6 +653,7 @@ void AccountSyncClient::RunJob(const Job& job) {
       username_.clear();
       last_error_.clear();
       heartbeat_online_.clear();
+      device_cloud_meta_.clear();
       SaveStateLocked();
     }
     if (!old_token.empty() && !job.server_url.empty()) {
@@ -665,12 +691,27 @@ void AccountSyncClient::RunJob(const Job& job) {
       {"devices", nlohmann::json::array()},
   };
   if (!job.sync_request.self_device.remote_id.empty()) {
-    payload["self_device"] = {
+    nlohmann::json self_json = {
         {"remote_id", job.sync_request.self_device.remote_id},
         {"host_name", job.sync_request.self_device.host_name},
         {"platform", job.sync_request.self_device.platform},
         {"password", job.sync_request.self_device.password},
     };
+    if (job.sync_request.self_device.cpu_percent >= 0.0)
+      self_json["cpu_percent"] = job.sync_request.self_device.cpu_percent;
+    if (job.sync_request.self_device.mem_percent >= 0.0)
+      self_json["mem_percent"] = job.sync_request.self_device.mem_percent;
+    if (job.sync_request.self_device.mem_used_gb >= 0.0)
+      self_json["mem_used_gb"] = job.sync_request.self_device.mem_used_gb;
+    if (job.sync_request.self_device.mem_total_gb >= 0.0)
+      self_json["mem_total_gb"] = job.sync_request.self_device.mem_total_gb;
+    if (job.sync_request.self_device.disk_free_gb >= 0.0)
+      self_json["disk_free_gb"] = job.sync_request.self_device.disk_free_gb;
+    if (job.sync_request.self_device.disk_total_gb >= 0.0)
+      self_json["disk_total_gb"] = job.sync_request.self_device.disk_total_gb;
+    if (!job.sync_request.self_device.app_version.empty())
+      self_json["app_version"] = job.sync_request.self_device.app_version;
+    payload["self_device"] = std::move(self_json);
   }
   for (const auto& g : job.sync_request.groups) {
     payload["groups"].push_back({
@@ -707,6 +748,7 @@ void AccountSyncClient::RunJob(const Job& job) {
     token_.clear();
     username_.clear();
     heartbeat_online_.clear();
+    device_cloud_meta_.clear();
     last_error_ = "unauthorized";
     SaveStateLocked();
   } else {
@@ -739,6 +781,15 @@ void AccountSyncClient::RunJob(const Job& job) {
           sd.last_heartbeat_at = d.value("last_heartbeat_at", int64_t{0});
           sd.updated_at = d.value("updated_at", int64_t{0});
           sd.deleted = d.value("deleted", false);
+          sd.public_ip = d.value("public_ip", "");
+          sd.ip_location = d.value("ip_location", "");
+          sd.cpu_percent = d.value("cpu_percent", -1.0);
+          sd.mem_percent = d.value("mem_percent", -1.0);
+          sd.mem_used_gb = d.value("mem_used_gb", -1.0);
+          sd.mem_total_gb = d.value("mem_total_gb", -1.0);
+          sd.disk_free_gb = d.value("disk_free_gb", -1.0);
+          sd.disk_total_gb = d.value("disk_total_gb", -1.0);
+          sd.app_version = d.value("app_version", "");
           if (d.contains("groups") && d["groups"].is_array()) {
             for (const auto& gn : d["groups"]) {
               if (gn.is_string() && !gn.get<std::string>().empty())

@@ -449,6 +449,7 @@ int ConfigCenter::Load(LoadMode mode) {
   }
   const std::string_view view_mode = ini_->GetValue(section_, "recent_view_mode", "list");
   recent_list_view_.store(view_mode != "card");
+  remote_tasks_enabled_.store(ini_->GetBoolValue(section_, "remote_tasks_enabled", true));
 
   if (mode == LoadMode::RepairFile && persist_config_migration && CommitIni() < 0) {
     return -1;
@@ -598,6 +599,7 @@ int ConfigCenter::Save() {
   ini_->SetValue(section_, "sync_server_url", sync_server_url_.c_str());
   ini_->SetValue(section_, "recent_view_mode",
                 recent_list_view_.load() ? "list" : "card");
+  ini_->SetBoolValue(section_, "remote_tasks_enabled", remote_tasks_enabled_.load());
 
   SI_Error rc = CommitIni();
   if (rc < 0) {
@@ -1598,6 +1600,13 @@ int ConfigCenter::SetRecentListView(bool list_view) {
   if (recent_list_view_.load() == list_view) return 0;
   if (StoreValues({{"recent_view_mode", list_view ? "list" : "card"}}) != 0) return -1;
   recent_list_view_.store(list_view);
+  return 0;
+}
+
+int ConfigCenter::SetRemoteTasksEnabled(bool enabled) {
+  if (remote_tasks_enabled_.load() == enabled) return 0;
+  if (StoreValues({{"remote_tasks_enabled", enabled ? "true" : "false"}}) != 0) return -1;
+  remote_tasks_enabled_.store(enabled);
   return 0;
 }
 }  // namespace crossdesk

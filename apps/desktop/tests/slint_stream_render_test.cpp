@@ -98,9 +98,9 @@ bool VerifySessionTabBar(TestPlatform& backend) {
   auto& window = stream->window();
   auto tabs = std::make_shared<slint::VectorModel<crossdesk::ui::SessionTabItem>>(
       std::vector<crossdesk::ui::SessionTabItem>{
-          {"Mac Mini(xdeMac-Mini.local)", "Mac Mini(xdeMac-Mini.local) · 845 470 196", true, false},
-          {"拼多多顶津游戏(0bjgdgci-R46ZsT)", "拼多多顶津游戏(0bjgdgci-R46ZsT) · 675 478 459", true, false},
-          {"闲鱼迷路的信(0caeiae-SO2ls8)", "闲鱼迷路的信(0caeiae-SO2ls8) · 738 860 567", true, false},
+          {"Mac Mini(xdeMac-Mini.local)", "Mac Mini(xdeMac-Mini.local) · 845 470 196", true, false, false, ""},
+          {"拼多多顶津游戏(0bjgdgci-R46ZsT)", "拼多多顶津游戏(0bjgdgci-R46ZsT) · 675 478 459", true, false, false, ""},
+          {"闲鱼迷路的信(0caeiae-SO2ls8)", "闲鱼迷路的信(0caeiae-SO2ls8) · 738 860 567", false, false, true, "重连 1/3"},
       });
   stream->set_session_tabs(tabs);
   stream->set_active_session_tab(1);
@@ -122,9 +122,30 @@ bool VerifySessionTabBar(TestPlatform& backend) {
   int selected = -1;
   int closed = -1;
   int added = 0;
+  std::vector<int> shortcuts;
   stream->on_select_session_tab([&](int idx) { selected = idx; });
   stream->on_close_session_tab([&](int idx) { closed = idx; });
   stream->on_add_session_tab([&] { ++added; });
+  stream->on_session_tab_shortcut([&](int action) { shortcuts.push_back(action); });
+
+  // Focus the video input area and verify Ctrl+2 / Ctrl+Tab / Ctrl+Shift+Tab shortcuts.
+  const slint::LogicalPosition center({640.f, 360.f});
+  window.dispatch_pointer_press_event(center, slint::PointerEventButton::Left);
+  window.dispatch_pointer_release_event(center, slint::PointerEventButton::Left);
+  window.dispatch_key_press_event(slint::platform::key_codes::Control);
+  window.dispatch_key_press_event("2");
+  window.dispatch_key_release_event("2");
+  window.dispatch_key_press_event(slint::platform::key_codes::Tab);
+  window.dispatch_key_release_event(slint::platform::key_codes::Tab);
+  window.dispatch_key_press_event(slint::platform::key_codes::Shift);
+  window.dispatch_key_press_event(slint::platform::key_codes::Tab);
+  window.dispatch_key_release_event(slint::platform::key_codes::Tab);
+  window.dispatch_key_release_event(slint::platform::key_codes::Shift);
+  window.dispatch_key_release_event(slint::platform::key_codes::Control);
+  if (shortcuts != std::vector<int>{1, -2, -1}) {
+    std::cerr << "Expected session tab shortcuts [1, -2, -1], got size " << shortcuts.size() << '\n';
+    return false;
+  }
 
   // Click the first tab label area (x ~ 50, y = 17).
   const slint::LogicalPosition first_tab({50.f, 17.f});

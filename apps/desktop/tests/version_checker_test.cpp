@@ -1,4 +1,5 @@
 #include "version_checker.h"
+#include "updater/update_core.h"
 
 #include <nlohmann/json.hpp>
 #include <iostream>
@@ -56,6 +57,39 @@ int main() {
                     crossdesk::IsNewerVersionWithMetadata(
                         "1.7.13-20261223", "1.7.14-20261223", "2026-12-23", -1),
                     true);
+  ok &= ExpectEqual("1.7.15-20261223 is newer than 1.7.14-20261223",
+                    crossdesk::IsNewerVersionWithMetadata(
+                        "1.7.14-20261223", "1.7.15-20261223", "2026-12-23", -1),
+                    true);
+  {
+    const std::string fake_sha(64, 'a');
+    for (const auto& [plat, fname] : std::vector<std::pair<std::string, std::string>>{
+             {"macos-arm64", "crossdesk-macos-arm64-v1.7.15-20261223.pkg"},
+             {"windows-x64", "crossdesk-win-x64-v1.7.15-20261223.exe"},
+             {"windows-x64-portable", "crossdesk-win-x64-portable-v1.7.15-20261223.zip"},
+         }) {
+      nlohmann::json env = {
+          {"mode", "sha256"},
+          {"schema", 1},
+          {"platform", plat},
+          {"version", "1.7.15-20261223"},
+          {"filename", fname},
+          {"url", std::string("https://desk.skyyzf.xin/updates/") + fname},
+          {"sha256", fake_sha},
+          {"size", 28000000},
+      };
+      bool verified = false;
+      try {
+        const auto art = crossdesk::updater::VerifyEnvelope(
+            env.dump(), "", plat, "1.7.14-20261223");
+        verified = (art.version == "1.7.15-20261223" && art.filename == fname);
+      } catch (...) {
+        verified = false;
+      }
+      ok &= ExpectEqual("VerifyEnvelope passes for " + plat + " 1.7.15-20261223",
+                        verified, true);
+    }
+  }
 
   const auto info =
       crossdesk::ParseVersionInfo({{"latest_version", "v1.3.5-20260529"},

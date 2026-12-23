@@ -16,6 +16,8 @@ export struct SessionTabItem {
     tooltip: string,
     connected: bool,
     view-only: bool,
+    reconnecting: bool,
+    status-text: string,
 }
 
 export struct FileTransferEntry {
@@ -725,11 +727,12 @@ component SessionTabs inherits Rectangle {
                     : self.current ? root.active-text : root.inactive-text;
                 measure := Text {
                     visible: false;
-                    text: item.label;
+                    text: item.reconnecting && item.status-text != ""
+                        ? (item.label + "  " + item.status-text) : item.label;
                     font-size: 12px;
                     font-weight: 500;
                 }
-                width: clamp(measure.preferred-width + (item.connected ? 42px : 52px), 108px, 240px);
+                width: clamp(measure.preferred-width + (item.connected ? 42px : 58px), 108px, 260px);
                 border-radius: 6px;
                 background: self.highlighted ? WindowsTitlebarTheme.highlight
                     : self.current ? UiTheme.pick(#ffffff, #343946)
@@ -760,12 +763,12 @@ component SessionTabs inherits Rectangle {
                     width: 6px;
                     height: 6px;
                     border-radius: 3px;
-                    background: #e09112;
+                    background: item.reconnecting ? #f59e0b : #e09112;
                 }
 
                 Text {
                     x: item.connected ? 10px : 19px;
-                    width: max(0px, parent.width - self.x - 26px);
+                    width: max(0px, parent.width - self.x - (item.reconnecting && item.status-text != "" ? 76px : 26px));
                     height: parent.height;
                     text: item.label;
                     color: parent.fg;
@@ -773,6 +776,23 @@ component SessionTabs inherits Rectangle {
                     font-weight: parent.current ? 500 : 400;
                     vertical-alignment: center;
                     overflow: elide;
+                }
+
+                if item.reconnecting && item.status-text != "": Rectangle {
+                    x: parent.width - 74px;
+                    y: (parent.height - self.height) / 2;
+                    width: 48px;
+                    height: 16px;
+                    border-radius: 4px;
+                    background: UiTheme.pick(#fef3c7, #4a3514);
+                    Text {
+                        width: parent.width; height: parent.height;
+                        text: item.status-text;
+                        color: UiTheme.pick(#b45309, #fbbf24);
+                        font-size: 9px; font-weight: 600;
+                        horizontal-alignment: center; vertical-alignment: center;
+                        overflow: elide;
+                    }
                 }
 
                 tab-touch := TouchArea {
@@ -931,6 +951,7 @@ component StreamTitlebar inherits Rectangle {
     callback select-session-tab(int);
     callback close-session-tab(int);
     callback add-session-tab();
+    callback session-tab-shortcut(int);
     callback toggle-fullscreen();
 
     // Paint the full caption over the video surface, including the button area.
@@ -1388,6 +1409,7 @@ export component StreamWindow inherits Window {
     callback select-session-tab(int);
     callback close-session-tab(int);
     callback add-session-tab();
+    callback session-tab-shortcut(int);
     in property <[string]> displays;
     in property <[string]> display-full-names: root.displays;
     in-out property <int> selected-display: 0;
@@ -2278,6 +2300,25 @@ export component StreamWindow inherits Window {
                 focus-lost => { root.keyboard-focus-changed(false); }
                 key-pressed(event) => {
                     if root.mapping-open { return accept; }
+                    if root.session-tabs.length > 1 && !root.modal-visible && !root.control-menu-open && !root.game-mode-enabled {
+                        if (event.modifiers.control || event.modifiers.meta) && !event.modifiers.alt {
+                            if event.text == Key.Tab {
+                                root.session-tab-shortcut(event.modifiers.shift ? -1 : -2);
+                                return accept;
+                            }
+                            if !event.modifiers.shift {
+                                if event.text == "1" { root.session-tab-shortcut(0); return accept; }
+                                if event.text == "2" { root.session-tab-shortcut(1); return accept; }
+                                if event.text == "3" { root.session-tab-shortcut(2); return accept; }
+                                if event.text == "4" { root.session-tab-shortcut(3); return accept; }
+                                if event.text == "5" { root.session-tab-shortcut(4); return accept; }
+                                if event.text == "6" { root.session-tab-shortcut(5); return accept; }
+                                if event.text == "7" { root.session-tab-shortcut(6); return accept; }
+                                if event.text == "8" { root.session-tab-shortcut(7); return accept; }
+                                if event.text == "9" { root.session-tab-shortcut(8); return accept; }
+                            }
+                        }
+                    }
                     if !root.keyboard-pointer-inside() && !(root.remote-left-down && event.text == Key.Escape) {
                         return reject;
                     }

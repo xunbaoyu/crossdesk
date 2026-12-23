@@ -383,6 +383,18 @@ function setup_targets()
         add_deps("version_checker")
         add_files("apps/desktop/tests/update_checker_test.cpp")
 
+    target("remote_ops_telemetry_test")
+        set_kind("binary")
+        set_languages("c++20")
+        set_default(false)
+        add_defines("FMT_CONSTEVAL=")
+        add_packages("openssl3", "nlohmann_json")
+        add_deps("rd_log", "https_proxy")
+        add_includedirs("apps/desktop/src", "apps/desktop/src/gui")
+        add_files("apps/desktop/tests/remote_ops_telemetry_test.cpp",
+            "apps/desktop/src/gui/runtime/remote_ops.cpp",
+            "apps/desktop/src/gui/runtime/system_telemetry.cpp")
+
     target("privacy")
         set_kind("object")
         add_deps("rd_log", "crossdesk_wire")

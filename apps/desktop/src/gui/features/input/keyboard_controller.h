@@ -55,6 +55,9 @@ public:
   void SetGameModeExitHandler(std::function<bool()> handler) {
     exit_game_mode_ = std::move(handler);
   }
+  void SetTabShortcutHandler(std::function<bool(int)> handler) {
+    tab_shortcut_handler_ = std::move(handler);
+  }
   bool TakeEscapePress() { return std::exchange(escape_pressed_, false); }
   void SendWindowKey(int key_code, bool is_down, bool shift, bool altgr = false,
                      const std::string& text = {}, bool prefer_key = false);
@@ -161,6 +164,7 @@ private:
   PressedKeys pressed_keys_;
   WindowShiftState window_shift_;
   std::function<bool()> exit_game_mode_;
+  std::function<bool(int)> tab_shortcut_handler_;
   std::bitset<2> consumed_game_enter_;  // Main and keypad Enter, indexed by extended.
   bool escape_pressed_ = false;
   std::mutex pressed_keys_mutex_;

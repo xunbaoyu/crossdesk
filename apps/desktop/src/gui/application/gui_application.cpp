@@ -1385,6 +1385,10 @@ struct GuiApplication::StreamView {
   bool prompt_on_retry = false;
   bool recovery_audio = false;
   int restore_display = -1;
+  int auto_reconnect_attempts = 0;
+  bool auto_reconnect_active = false;
+  bool user_closed = false;
+  std::chrono::steady_clock::time_point auto_reconnect_next_at{};
   std::chrono::steady_clock::time_point recovery_deadline{};
   KeyboardMappingDraft mapping;
   bool device_mapping = false;
@@ -1717,6 +1721,12 @@ struct GuiApplication::SlintUi {
   std::shared_ptr<slint::VectorModel<ui::SidebarGroupItem>> sidebar_groups_model =
       std::make_shared<slint::VectorModel<ui::SidebarGroupItem>>();
   std::string sidebar_groups_signature;
+  std::shared_ptr<slint::VectorModel<ui::BatchTargetDevice>> batch_targets_model =
+      std::make_shared<slint::VectorModel<ui::BatchTargetDevice>>();
+  std::shared_ptr<slint::VectorModel<ui::BatchGroupChip>> batch_group_chips_model =
+      std::make_shared<slint::VectorModel<ui::BatchGroupChip>>();
+  std::shared_ptr<slint::VectorModel<ui::BatchTaskResultItem>> batch_results_model =
+      std::make_shared<slint::VectorModel<ui::BatchTaskResultItem>>();
   struct TransferNotification {
     std::chrono::steady_clock::time_point completed_at{};
     RemoteSession::FileTransferInfo info;
@@ -2266,6 +2276,9 @@ void GuiApplication::InitializeUi() {
     view->game_exit_requested = true;
     return true;
   });
+  keyboard_.SetTabShortcutHandler([this](int action) {
+    return HandleStreamTabShortcut(action);
+  });
   drain_keyboard_ = std::make_shared<std::function<void()>>([this] {
     if (exit_ || !start_keyboard_capturer_ || !keyboard_capturer_is_started_) return;
 #if defined(__linux__) && !defined(__OHOS__)
@@ -2403,9 +2416,14 @@ void GuiApplication::InitializeUi() {
   RegisterFontAwesome(ui_->main->window());
   ui_->main->set_recent_connections(ui_->recent_model);
   ui_->main->set_sidebar_groups(ui_->sidebar_groups_model);
+  ui_->main->set_batch_targets(ui_->batch_targets_model);
+  ui_->main->set_batch_group_chips(ui_->batch_group_chips_model);
+  ui_->main->set_batch_results(ui_->batch_results_model);
+  ui_->main->set_batch_file_remote_dir(UiText(RemoteOpsEngine::DefaultInboxDirectory()));
   ui_->main->set_recent_list_view(config_center_->IsRecentListView());
   ui_->main->set_sync_server_url(UiText(config_center_->GetSyncServerUrl()));
   account_sync_.Initialize(PathFromUtf8(cache_path_));
+  remote_ops_.Start();
   LoadHistoryWorkspace();
   ui_->wall->set_gallery_tiles(ui_->gallery_model);
   ui_->wall->set_gallery_selected_devices(ui_->gallery_selected_model);
@@ -2668,6 +2686,7 @@ void GuiApplication::ResetSettingsUi(bool gallery_window) {
 #endif
   main->set_daemon_enabled(enable_daemon_);
   main->set_save_remote_previews(config_center_->IsSaveRemotePreviews());
+  main->set_remote_tasks_enabled(config_center_->IsRemoteTasksEnabled());
 #if CROSSDESK_HAS_UPDATER
   const bool updates_supported = updater_ && updater_->Supported();
   main->set_auto_download_updates_supported(updates_supported);
@@ -2820,6 +2839,121 @@ void GuiApplication::BindMainCallbacks(bool gallery_window) {
   });
   main->on_recent_presence_filter_changed([this](int) {
     SyncMainWindow();
+  });
+  main->on_recent_search_changed([this](slint::SharedString) {
+    SyncMainWindow();
+  });
+  main->on_group_connect_all([this](int group_index) {
+    ConnectGroupAll(group_index);
+  });
+  main->on_open_batch_ops([this](slint::SharedString preselect_id, int tab) {
+    OpenBatchOps(std::string(preselect_id), tab);
+  });
+  main->on_batch_toggle_target([this](slint::SharedString id) {
+    const std::string rid(id);
+    if (batch_selected_ids_.count(rid)) batch_selected_ids_.erase(rid);
+    else batch_selected_ids_.insert(rid);
+    SyncBatchOpsTargets();
+  });
+  main->on_batch_select_group([this](slint::SharedString group_key) {
+    const std::string key(group_key);
+    const std::string local_id(client_id_);
+    if (key == "__clear__") {
+      batch_selected_ids_.clear();
+    } else if (key == "__online__") {
+      batch_selected_ids_.clear();
+      for (const auto& [_, conn] : recent_connections_) {
+        if (!conn.controller_id.empty() || !conn.lan.address.empty() ||
+            conn.remote_id == local_id)
+          continue;
+        if (IsDeviceOnlineWithCloud(conn.remote_id)) {
+          batch_selected_ids_.insert(conn.remote_id);
+        }
+      }
+    } else {
+      batch_selected_ids_.clear();
+      const std::optional<std::string> filter = key;
+      for (const auto& [_, conn] : recent_connections_) {
+        if (!conn.controller_id.empty() || !conn.lan.address.empty() ||
+            conn.remote_id == local_id)
+          continue;
+        if (ui_->gallery.MatchesGroup(conn.remote_id, filter) &&
+            IsDeviceOnlineWithCloud(conn.remote_id)) {
+          batch_selected_ids_.insert(conn.remote_id);
+        }
+      }
+    }
+    SyncBatchOpsTargets();
+  });
+  main->on_batch_run_command([this] {
+    if (!ui_ || !account_sync_.IsLoggedIn() || batch_selected_ids_.empty()) return;
+    const std::string cmd = Trim(std::string(ui_->main->get_batch_command_input()));
+    if (cmd.empty()) return;
+    const int sh_idx = ui_->main->get_batch_shell_index();
+    const std::string shell = (sh_idx == 1) ? "cmd" : (sh_idx == 2 ? "sh" : "powershell");
+    const int to_idx = ui_->main->get_batch_timeout_index();
+    const int timeout_sec = (to_idx == 1) ? 60 : (to_idx == 2 ? 120 : 30);
+
+    RemoteOpsEngine::CommandDispatchRequest req;
+    req.server_url = config_center_->GetSyncServerUrl();
+    req.proxy = config_center_->GetUpdateProxy();
+    req.token = account_sync_.AuthToken();
+    req.server_key = config_center_->ActiveServer().Key();
+    req.target_device_ids.assign(batch_selected_ids_.begin(), batch_selected_ids_.end());
+    req.command = cmd;
+    req.shell = shell;
+    req.timeout_seconds = timeout_sec;
+    ui_->main->set_batch_error_text("");
+    ui_->main->set_batch_busy(true);
+    remote_ops_.SubmitCommand(std::move(req));
+  });
+  main->on_batch_browse_file([this] {
+    const bool zh = localization_language_index_ == 0 || localization_language_index_ == 3;
+    OpenFileDialog(zh ? "选择要批量分发的文件" : "Select file to distribute",
+                   [this](std::string selected_path) {
+                     if (!ui_ || selected_path.empty()) return;
+                     ui_->main->set_batch_file_local_path(UiText(selected_path));
+                     std::error_code ec;
+                     const auto sz = std::filesystem::file_size(PathFromUtf8(selected_path), ec);
+                     if (!ec) {
+                       char buf[64]{};
+                       if (sz >= 1024ULL * 1024ULL) {
+                         std::snprintf(buf, sizeof(buf), "%.1f MB",
+                                       static_cast<double>(sz) / (1024.0 * 1024.0));
+                       } else if (sz >= 1024ULL) {
+                         std::snprintf(buf, sizeof(buf), "%.1f KB",
+                                       static_cast<double>(sz) / 1024.0);
+                       } else {
+                         std::snprintf(buf, sizeof(buf), "%llu B",
+                                       static_cast<unsigned long long>(sz));
+                       }
+                       ui_->main->set_batch_file_local_info(UiText(buf));
+                     } else {
+                       ui_->main->set_batch_file_local_info("");
+                     }
+                     ui_->main->set_batch_error_text("");
+                   });
+  });
+  main->on_batch_run_file_push([this] {
+    if (!ui_ || !account_sync_.IsLoggedIn() || batch_selected_ids_.empty()) return;
+    const std::string local_path = Trim(std::string(ui_->main->get_batch_file_local_path()));
+    if (local_path.empty()) return;
+    RemoteOpsEngine::FilePushDispatchRequest req;
+    req.server_url = config_center_->GetSyncServerUrl();
+    req.proxy = config_center_->GetUpdateProxy();
+    req.token = account_sync_.AuthToken();
+    req.server_key = config_center_->ActiveServer().Key();
+    req.target_device_ids.assign(batch_selected_ids_.begin(), batch_selected_ids_.end());
+    req.local_file_path = PathFromUtf8(local_path);
+    req.remote_dir = Trim(std::string(ui_->main->get_batch_file_remote_dir()));
+    req.overwrite = ui_->main->get_batch_file_overwrite();
+    ui_->main->set_batch_error_text("");
+    ui_->main->set_batch_busy(true);
+    ui_->main->set_batch_upload_progress(0);
+    remote_ops_.SubmitFilePush(std::move(req));
+  });
+  main->on_batch_copy_output([this](slint::SharedString text) {
+    SDL_SetClipboardText(std::string(text).c_str());
   });
   main->on_create_group([this](slint::SharedString name) {
     return CreateGroup(std::string(name));
@@ -3716,6 +3850,9 @@ void GuiApplication::BindStreamCallbacks(StreamHost& host) {
   });
   stream->on_add_session_tab([this] {
     ShowMainWindow();
+  });
+  stream->on_session_tab_shortcut([this](int action) {
+    HandleStreamTabShortcut(action);
   });
   stream->on_submit_session_unlock([this](slint::SharedString text, bool remember, bool blank) {
     auto* view = ActiveStreamView();
@@ -4661,6 +4798,8 @@ void GuiApplication::Tick() {
     }
   }
   TickAccountSync();
+  TickGroupConnectQueue();
+  TickRemoteOps();
   HandleConnectionStatusChange();
   TickPower();
   TickWake();
@@ -5909,6 +6048,32 @@ void GuiApplication::SyncMainWindow() {
     ui_->recent_preview_images.clear();
   }
   const int presence_filter = incoming ? 0 : ui_->main->get_recent_presence_filter();
+  const std::string active_server_key = config_center_->ActiveServer().Key();
+  const bool zh_locale = localization_language_index_ == 0 || localization_language_index_ == 3;
+  std::string search_query = Trim(std::string(ui_->main->get_recent_search_query()));
+  std::string search_lower = search_query;
+  std::transform(search_lower.begin(), search_lower.end(), search_lower.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  const auto matches_search = [&](const Thumbnail::RecentConnection& conn) {
+    if (incoming || search_lower.empty()) return true;
+    auto contains_icase = [&](const std::string& hay) {
+      if (hay.empty()) return false;
+      std::string low = hay;
+      std::transform(low.begin(), low.end(), low.begin(),
+                     [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+      return low.find(search_lower) != std::string::npos;
+    };
+    if (contains_icase(settings_.RecentConnectionDisplayName(conn))) return true;
+    if (contains_icase(conn.remote_host_name)) return true;
+    if (contains_icase(conn.remote_id)) return true;
+    if (contains_icase(FormatPeerId(conn.remote_id.c_str()))) return true;
+    if (contains_icase(group_labels[conn.remote_id])) return true;
+    if (const auto meta = account_sync_.GetDeviceCloudMeta(active_server_key, conn.remote_id)) {
+      if (contains_icase(meta->public_ip)) return true;
+      if (contains_icase(meta->ip_location)) return true;
+    }
+    return false;
+  };
   const auto matches_group_view = [&](const Thumbnail::RecentConnection& connection) {
     const bool is_lan = connection.incoming_lan || !connection.lan.address.empty();
     return lan_mode == is_lan && incoming == !connection.controller_id.empty() &&
@@ -5933,6 +6098,7 @@ void GuiApplication::SyncMainWindow() {
 
   const auto matches_view = [&](const Thumbnail::RecentConnection& connection) {
     if (!matches_group_view(connection)) return false;
+    if (!matches_search(connection)) return false;
     if (incoming || presence_filter == 0) return true;
     const bool avail = is_available(connection);
     return presence_filter == 1 ? avail : !avail;
@@ -5940,7 +6106,8 @@ void GuiApplication::SyncMainWindow() {
   std::ostringstream signature_builder;
   signature_builder << save_previews << '\n'
                     << preview_size.width << ':' << preview_size.height << '\n'
-                    << lan_mode << ':' << incoming << ':' << presence_filter << '\n'
+                    << lan_mode << ':' << incoming << ':' << presence_filter << ':' << zh_locale << '\n'
+                    << search_lower << '\n'
                     << bool(ui_->recent_group_filter) << '\0'
                     << ui_->recent_group_filter.value_or("") << '\n';
   for (const auto& [key, connection] : recent_connections_) {
@@ -5956,8 +6123,15 @@ void GuiApplication::SyncMainWindow() {
     }
     signature_builder << group_labels[connection.remote_id] << '\0'
                       << IsDeviceOnlineWithCloud(connection.remote_id)
-                      << '\0' << is_connected(connection.remote_id)
-                      << '\n';
+                      << '\0' << is_connected(connection.remote_id);
+    if (const auto meta = account_sync_.GetDeviceCloudMeta(active_server_key, connection.remote_id)) {
+      int warn = 0;
+      const auto tele = SystemTelemetryCollector::FormatSummary(
+          meta->cpu_percent, meta->mem_percent, meta->disk_free_gb, zh_locale, &warn);
+      signature_builder << '\0' << meta->public_ip << '\0' << meta->ip_location
+                        << '\0' << meta->app_version << '\0' << tele << '\0' << warn;
+    }
+    signature_builder << '\n';
   }
   const std::string signature = signature_builder.str();
   if (ui_->recent_model_signature == signature) {
@@ -6000,6 +6174,18 @@ void GuiApplication::SyncMainWindow() {
     item.online =
         !item.lan && IsDeviceOnlineWithCloud(connection.remote_id);
     item.connected = is_connected(connection.remote_id);
+    if (!item.lan) {
+      if (const auto meta = account_sync_.GetDeviceCloudMeta(active_server_key, connection.remote_id)) {
+        item.public_ip = UiText(meta->public_ip);
+        item.ip_location = UiText(meta->ip_location);
+        item.app_version = UiText(SystemTelemetryCollector::ShortVersionBadge(meta->app_version));
+        int warn = 0;
+        const auto tele = SystemTelemetryCollector::FormatSummary(
+            meta->cpu_percent, meta->mem_percent, meta->disk_free_gb, zh_locale, &warn);
+        item.telemetry_text = UiText(tele);
+        item.telemetry_warning = warn;
+      }
+    }
     if (save_previews && !connection.image_path.empty()) {
       const auto path = connection.image_path.string();
       auto cached = ui_->recent_preview_images.find(path);
@@ -6842,23 +7028,49 @@ void GuiApplication::SyncStreamRecovery(StreamView& view) {
   if (!props->recovery_from_) return;
   const auto auth = props->connection_auth_.Get();
   bool automatic = false;
-  if (manual) power_.Cancel(props->DeviceRecordId(), true);
+  if (manual) {
+    power_.Cancel(props->DeviceRecordId(), true);
+    view.auto_reconnect_attempts = 0;
+    view.auto_reconnect_active = false;
+    view.auto_reconnect_next_at = {};
+  }
   const auto* power_task = power_.Find(props->DeviceRecordId());
   const bool power_pending = power_task && !power_task->resumed && power_task->exchange.Committed() &&
       (power_task->Active() || power_task->exchange.state == "submitted" ||
        power_task->exchange.state == "unknown");
-  if (!power_pending && starting && retry == Retry::ConsentExpired && !manual && view.Visible() &&
+
+  const char* disabled = std::getenv("CROSSDESK_DISABLE_AUTO_RECONNECT");
+  const bool auto_reconnect_allowed =
+      (!disabled || std::string_view(disabled) != "1") &&
+      !view.user_closed && !power_pending && !manual &&
       props->remember_password_ && !props->used_temporary_password_ &&
-      !auth.password_required && !auth.retry_after && !auth.unresponsive &&
-      auth.error == MiniRtcJoinFailureKindUnknown && HasRegistration()) {
-    // The cooldown must survive replacement of the failed session.
-    auto& limits = ui_->next_auto_reconnect;
-    std::erase_if(limits, [now](const auto& entry) { return entry.second <= now; });
-    const char* disabled = std::getenv("CROSSDESK_DISABLE_AUTO_RECONNECT");
-    if ((!disabled || std::string_view(disabled) != "1") &&
-        limits.try_emplace(id, now + seconds(60)).second) {
+      !auth.password_required && !auth.incorrect_password && !auth.retry_after &&
+      !auth.unresponsive && HasRegistration();
+
+  // Up to 3 exponential-backoff auto-reconnect attempts (2s, 5s, 10s) on unexpected disconnect.
+  constexpr int kMaxAutoReconnectAttempts = 3;
+  static constexpr int kBackoffSeconds[kMaxAutoReconnectAttempts] = {2, 5, 10};
+  const auto cur_status = props->connection_status_.load();
+  const bool attempt_idle_or_failed =
+      !pending_reconnects_.count(id) &&
+      (starting || props->closing_ || cur_status == MiniRtcConnectionFailed ||
+       cur_status == MiniRtcConnectionDisconnected || cur_status == MiniRtcConnectionClosed);
+
+  if (auto_reconnect_allowed && attempt_idle_or_failed &&
+      view.auto_reconnect_attempts < kMaxAutoReconnectAttempts) {
+    if (!view.auto_reconnect_active) {
+      view.auto_reconnect_active = true;
+      const int delay_s = kBackoffSeconds[view.auto_reconnect_attempts];
+      view.auto_reconnect_next_at = now + seconds(delay_s);
+      LOG_INFO("Scheduling auto-reconnect {}/{} for {} in {}s",
+               view.auto_reconnect_attempts + 1, kMaxAutoReconnectAttempts, id, delay_s);
+    } else if (now >= view.auto_reconnect_next_at) {
+      ++view.auto_reconnect_attempts;
+      view.auto_reconnect_active = false;
+      view.auto_reconnect_next_at = {};
       automatic = true;
-      LOG_INFO("Direct ICE consent expired, recovering Join {}", props->join_attempt_);
+      LOG_INFO("Auto-reconnecting tab {} (attempt {}/{})",
+               id, view.auto_reconnect_attempts, kMaxAutoReconnectAttempts);
     }
   }
   if ((automatic || manual) && !pending_reconnects_.count(id) && !auth.retry_after) {
@@ -6905,6 +7117,9 @@ void GuiApplication::SyncStreamRecovery(StreamView& view) {
       props->recovery_from_ = 0;
       view.prompt_on_retry = false;
       view.recovery_deadline = {};
+      view.auto_reconnect_attempts = 0;
+      view.auto_reconnect_active = false;
+      view.auto_reconnect_next_at = {};
       if (active) {
         stream->set_recovery_text("");
         stream->set_recovery_retry(false);
@@ -6932,7 +7147,16 @@ void GuiApplication::SyncStreamRecovery(StreamView& view) {
   } else {
     message = ConnectionStatusText(status, language);
   }
-  if (message.empty()) message = localization::Literal("网络连接中断，正在重新连接…", language);
+  const bool waiting_auto = view.auto_reconnect_active && view.auto_reconnect_attempts < 3;
+  if (waiting_auto) {
+    failed = false;
+    const bool zh = language == 0 || language == 3;
+    const int next_try = view.auto_reconnect_attempts + 1;
+    message = zh ? ("网络连接中断，正在自动重连 (" + std::to_string(next_try) + "/3)…")
+                 : ("Connection lost, auto-reconnecting (" + std::to_string(next_try) + "/3)...");
+  } else if (message.empty()) {
+    message = localization::Literal("网络连接中断，正在重新连接…", language);
+  }
   if (active) {
     stream->set_recovery_text(UiText(message));
     stream->set_recovery_retry(failed && !auth.retry_after);
@@ -7085,9 +7309,39 @@ void GuiApplication::SwitchActiveStreamTab(const std::string& target_id) {
   PresentPendingVideoFrame();
 }
 
+bool GuiApplication::HandleStreamTabShortcut(int action) {
+  if (!ui_ || !ui_->stream_host) return false;
+  auto& host = *ui_->stream_host;
+  const size_t count = host.tab_order.size();
+  if (count <= 1) return false;
+  if (host.window->get_game_mode_enabled()) return false;
+
+  size_t target_idx = 0;
+  if (action >= 0) {
+    if (static_cast<size_t>(action) >= count) return true;
+    target_idx = static_cast<size_t>(action);
+  } else if (action == -1 || action == -2) {
+    const auto it = std::find(host.tab_order.begin(), host.tab_order.end(), host.active_id);
+    const size_t cur = (it != host.tab_order.end())
+                           ? static_cast<size_t>(it - host.tab_order.begin())
+                           : 0;
+    target_idx = (action == -2) ? ((cur + 1) % count) : ((cur + count - 1) % count);
+  } else {
+    return false;
+  }
+
+  if (host.tab_order[target_idx] != host.active_id) {
+    SwitchActiveStreamTab(host.tab_order[target_idx]);
+  }
+  return true;
+}
+
 void GuiApplication::CloseStreamTab(const std::string& id) {
   auto* view = FindStreamView(id);
   if (!view) return;
+  view->user_closed = true;
+  view->auto_reconnect_active = false;
+  view->auto_reconnect_attempts = 99;
   const auto props = view->session;
   if (props->wall_managed_) {
     if (ui_->gallery_control_id.empty() && controlled_remote_id_ == props->remote_id_)
@@ -7142,6 +7396,7 @@ void GuiApplication::SyncStreamSessionTabs() {
   std::vector<ui::SessionTabItem> items;
   items.reserve(host.tab_order.size());
   int active_index = 0;
+  const bool zh = localization_language_index_ == 0 || localization_language_index_ == 3;
   for (size_t i = 0; i < host.tab_order.size(); ++i) {
     const auto& id = host.tab_order[i];
     if (id == host.active_id) active_index = static_cast<int>(i);
@@ -7149,12 +7404,32 @@ void GuiApplication::SyncStreamSessionTabs() {
     if (!view) continue;
     std::string tooltip;
     const std::string label = FormatSessionTabLabel(*view, &tooltip);
+    const bool connected = !view->session->recovery_from_ &&
+        view->session->connection_status_.load() == MiniRtcConnectionConnected;
+    const bool reconnecting = !connected &&
+        (view->auto_reconnect_active || view->session->recovery_from_ != 0 ||
+         pending_reconnects_.count(id) > 0);
+    std::string status_text;
+    if (reconnecting) {
+      const int attempt = std::min(3, std::max(1, view->auto_reconnect_attempts +
+                                                      (view->auto_reconnect_active ? 1 : 0)));
+      status_text = (zh ? "重连 " : "Retry ") + std::to_string(attempt) + "/3";
+      tooltip += " · " + status_text;
+    }
+    if (host.tab_order.size() > 1 && i < 9) {
+#ifdef __APPLE__
+      tooltip += "  [Cmd/Ctrl+" + std::to_string(i + 1) + "]";
+#else
+      tooltip += "  [Ctrl+" + std::to_string(i + 1) + "]";
+#endif
+    }
     ui::SessionTabItem item;
     item.label = UiText(label);
     item.tooltip = UiText(tooltip);
-    item.connected = !view->session->recovery_from_ &&
-        view->session->connection_status_.load() == MiniRtcConnectionConnected;
+    item.connected = connected;
     item.view_only = view->session->view_only_.load();
+    item.reconnecting = reconnecting;
+    item.status_text = UiText(status_text);
     items.push_back(std::move(item));
   }
   ui::UpdateModelRows(*host.session_tabs_model, std::move(items));
@@ -10138,6 +10413,9 @@ bool GuiApplication::PersistSettingsFromUi(bool gallery_window) {
   if (config_center_->SetSaveRemotePreviews(main->get_save_remote_previews()) != 0) {
     LOG_ERROR("Failed to save remote preview preference");
   }
+  if (config_center_->SetRemoteTasksEnabled(main->get_remote_tasks_enabled()) != 0) {
+    LOG_ERROR("Failed to save remote tasks preference");
+  }
   reload_recent_connections_ = true;
 #if defined(_WIN32) || defined(__APPLE__) || (defined(__linux__) && !defined(__OHOS__))
   if (main->get_mute_local_audio_available() &&
@@ -11964,10 +12242,18 @@ void GuiApplication::TriggerAccountSyncNow() {
   const std::string local_id(client_id_);
   const std::string local_pw(password_saved_);
   if (gallery::Workspace::ValidId(local_id)) {
+    const auto tele = telemetry_collector_.Sample();
     req.self_device.remote_id = local_id;
     req.self_device.host_name = AccountSyncClient::LocalHostName();
     req.self_device.platform = AccountSyncClient::LocalPlatformName();
     req.self_device.password = local_pw;
+    req.self_device.cpu_percent = tele.cpu_percent;
+    req.self_device.mem_percent = tele.mem_percent;
+    req.self_device.mem_used_gb = tele.mem_used_gb;
+    req.self_device.mem_total_gb = tele.mem_total_gb;
+    req.self_device.disk_free_gb = tele.disk_free_gb;
+    req.self_device.disk_total_gb = tele.disk_total_gb;
+    req.self_device.app_version = CROSSDESK_VERSION;
     last_synced_local_id_ = local_id;
     last_synced_local_password_ = local_pw;
   }
@@ -12072,11 +12358,24 @@ void GuiApplication::ApplyAccountSyncResult(const AccountSyncClient::SyncResult&
 
   const std::string local_id(client_id_);
   std::unordered_map<std::string, bool> heartbeat_map;
+  std::unordered_map<std::string, AccountSyncClient::DeviceCloudMeta> cloud_meta_map;
 
   // 2. Merge devices
   for (const auto& d : result.devices) {
     if (!gallery::Workspace::ValidId(d.remote_id)) continue;
     heartbeat_map[d.remote_id] = d.online_heartbeat;
+    AccountSyncClient::DeviceCloudMeta meta;
+    meta.online_heartbeat = d.online_heartbeat;
+    meta.public_ip = d.public_ip;
+    meta.ip_location = d.ip_location;
+    meta.cpu_percent = d.cpu_percent;
+    meta.mem_percent = d.mem_percent;
+    meta.mem_used_gb = d.mem_used_gb;
+    meta.mem_total_gb = d.mem_total_gb;
+    meta.disk_free_gb = d.disk_free_gb;
+    meta.disk_total_gb = d.disk_total_gb;
+    meta.app_version = d.app_version;
+    cloud_meta_map[d.remote_id] = std::move(meta);
     const int64_t local_ts = account_sync_.DeviceUpdatedAt(active_key, d.remote_id);
     if (d.remote_id == local_id) {
       account_sync_.RecordCloudDeviceTimestamp(active_key, d.remote_id, d.updated_at, d.deleted);
@@ -12176,6 +12475,7 @@ void GuiApplication::ApplyAccountSyncResult(const AccountSyncClient::SyncResult&
   }
 
   account_sync_.UpdateHeartbeatOnline(active_key, heartbeat_map);
+  account_sync_.UpdateDeviceCloudMeta(active_key, cloud_meta_map);
   account_sync_.SaveState();
 
   if (aliases_changed) settings_.SaveRecentConnectionAliases();
@@ -12190,6 +12490,244 @@ void GuiApplication::ApplyAccountSyncResult(const AccountSyncClient::SyncResult&
   applying_cloud_sync_ = false;
   SyncMainWindow();
   SyncGallery();
+}
+
+void GuiApplication::ConnectGroupAll(int group_index) {
+  if (!ui_ || server_switching_ || !IdConnectionsAllowed()) return;
+  std::optional<std::string> filter;
+  if (group_index == 1) {
+    filter = "";
+  } else if (group_index >= 2 && group_index - 2 < int(ui_->recent_filter_groups.size())) {
+    filter = ui_->recent_filter_groups[group_index - 2];
+  }
+  const std::string local_id(client_id_);
+  std::vector<std::string> targets;
+  std::set<std::string> seen;
+  bool any_already_open = false;
+
+  for (const auto& [_, conn] : recent_connections_) {
+    if (!conn.controller_id.empty() || !conn.lan.address.empty()) continue;
+    if (conn.remote_id == local_id || !gallery::Workspace::ValidId(conn.remote_id)) continue;
+    if (!ui_->gallery.MatchesGroup(conn.remote_id, filter)) continue;
+    if (!seen.insert(conn.remote_id).second) continue;
+
+    if (auto existing = FindRemoteSession(conn.remote_id); existing && !existing->closing_) {
+      if (existing->connection_established_) {
+        any_already_open = true;
+        existing->stream_window_open_ = true;
+      }
+      continue;
+    }
+    if (!IsDeviceOnlineWithCloud(conn.remote_id)) continue;
+    targets.push_back(conn.remote_id);
+  }
+
+  if (targets.empty()) {
+    if (any_already_open && ui_->stream_host) {
+      PresentStreamHostWindow(*ui_->stream_host);
+    }
+    return;
+  }
+
+  for (const auto& id : targets) {
+    if (std::find(group_connect_queue_.begin(), group_connect_queue_.end(), id) ==
+        group_connect_queue_.end()) {
+      group_connect_queue_.push_back(id);
+    }
+  }
+  next_group_connect_at_ = std::chrono::steady_clock::now();
+  TickGroupConnectQueue();
+}
+
+void GuiApplication::TickGroupConnectQueue() {
+  if (group_connect_queue_.empty() || exit_ || server_switching_) return;
+  const auto now = std::chrono::steady_clock::now();
+  if (now < next_group_connect_at_) return;
+
+  const std::string id = std::move(group_connect_queue_.front());
+  group_connect_queue_.pop_front();
+  next_group_connect_at_ = now + std::chrono::milliseconds(220);
+
+  if (auto existing = FindRemoteSession(id); existing && !existing->closing_) {
+    if (existing->connection_established_) ShowStreamWindow(existing);
+    return;
+  }
+  ConnectTo(id, "", false, true, {.view_only = false, .load_saved_password = true});
+}
+
+void GuiApplication::OpenBatchOps(const std::string& preselect_id, int initial_tab) {
+  if (!ui_) return;
+  ui_->main->set_batch_ops_tab(initial_tab == 1 ? 1 : 0);
+  ui_->main->set_batch_error_text("");
+  if (!preselect_id.empty()) {
+    batch_selected_ids_.clear();
+    batch_selected_ids_.insert(preselect_id);
+  } else if (batch_selected_ids_.empty()) {
+    // Default-select online devices in the current group if nothing is selected yet.
+    const std::string local_id(client_id_);
+    for (const auto& [_, conn] : recent_connections_) {
+      if (!conn.controller_id.empty() || !conn.lan.address.empty() ||
+          conn.remote_id == local_id)
+        continue;
+      if (!ui_->gallery.MatchesGroup(conn.remote_id, ui_->recent_group_filter)) continue;
+      if (IsDeviceOnlineWithCloud(conn.remote_id)) batch_selected_ids_.insert(conn.remote_id);
+    }
+  }
+  SyncBatchOpsTargets();
+  ui_->main->set_batch_ops_open(true);
+}
+
+void GuiApplication::SyncBatchOpsTargets() {
+  if (!ui_) return;
+  const std::string local_id(client_id_);
+  std::unordered_map<std::string, std::string> group_labels;
+  for (const auto& member : ui_->gallery.members) {
+    if (member.group.empty()) continue;
+    auto& label = group_labels[member.id];
+    if (!label.empty()) label += " · ";
+    label += member.group;
+  }
+
+  std::vector<ui::BatchTargetDevice> targets;
+  std::set<std::string> valid_ids;
+  for (const auto& [_, conn] : recent_connections_) {
+    if (!conn.controller_id.empty() || !conn.lan.address.empty() ||
+        conn.remote_id == local_id || !gallery::Workspace::ValidId(conn.remote_id))
+      continue;
+    if (!valid_ids.insert(conn.remote_id).second) continue;
+    ui::BatchTargetDevice dev{};
+    dev.remote_id = UiText(conn.remote_id);
+    dev.display_name = UiText(settings_.RecentConnectionDisplayName(conn));
+    dev.group_names = UiText(group_labels[conn.remote_id]);
+    dev.online = IsDeviceOnlineWithCloud(conn.remote_id);
+    dev.platform = UiText(HostPlatformName(conn.platform));
+    dev.selected = batch_selected_ids_.count(conn.remote_id) > 0;
+    targets.push_back(std::move(dev));
+  }
+  std::stable_partition(targets.begin(), targets.end(),
+                        [](const ui::BatchTargetDevice& d) { return d.online; });
+  std::erase_if(batch_selected_ids_,
+                [&](const std::string& id) { return !valid_ids.count(id); });
+
+  std::vector<ui::BatchGroupChip> chips;
+  for (const auto& g : ui_->gallery.groups) {
+    int online_cnt = 0;
+    const std::optional<std::string> filter = g;
+    for (const auto& [_, conn] : recent_connections_) {
+      if (!conn.controller_id.empty() || !conn.lan.address.empty() ||
+          conn.remote_id == local_id)
+        continue;
+      if (ui_->gallery.MatchesGroup(conn.remote_id, filter) &&
+          IsDeviceOnlineWithCloud(conn.remote_id)) {
+        ++online_cnt;
+      }
+    }
+    ui::BatchGroupChip chip{};
+    chip.name = UiText(g);
+    chip.label = UiText(g);
+    chip.online_count = online_cnt;
+    chips.push_back(std::move(chip));
+  }
+
+  ui_->batch_targets_model->set_vector(std::move(targets));
+  ui_->batch_group_chips_model->set_vector(std::move(chips));
+  ui_->main->set_batch_selected_count(static_cast<int>(batch_selected_ids_.size()));
+}
+
+void GuiApplication::ApplyBatchSnapshot(const RemoteOpsEngine::BatchSnapshot& snap) {
+  if (!ui_) return;
+  const bool zh = localization_language_index_ == 0 || localization_language_index_ == 3;
+  if (!snap.ok) {
+    ui_->main->set_batch_error_text(UiText(snap.error.empty()
+                                               ? (zh ? "任务下发失败" : "Batch request failed")
+                                               : snap.error));
+    active_batch_has_pending_ = false;
+    return;
+  }
+
+  active_batch_id_ = snap.batch_id;
+  active_batch_is_file_push_ = snap.is_file_push;
+
+  std::unordered_map<std::string, std::string> name_map;
+  for (const auto& [_, conn] : recent_connections_) {
+    if (conn.controller_id.empty() && conn.lan.address.empty()) {
+      name_map[conn.remote_id] = settings_.RecentConnectionDisplayName(conn);
+    }
+  }
+
+  int done_count = 0;
+  int ok_count = 0;
+  bool any_pending = false;
+  std::vector<ui::BatchTaskResultItem> rows;
+  rows.reserve(snap.tasks.size());
+  for (const auto& t : snap.tasks) {
+    ui::BatchTaskResultItem row{};
+    row.task_id = UiText(t.task_id);
+    row.remote_id = UiText(t.target_device_id);
+    const auto nit = name_map.find(t.target_device_id);
+    row.display_name = UiText(nit != name_map.end() ? nit->second : t.target_device_id);
+    row.status = UiText(t.status);
+    row.exit_code = t.exit_code;
+    row.duration_ms = static_cast<int>(t.duration_ms);
+    row.stdout = UiText(t.stdout_text);
+    row.stderr = UiText(t.stderr_text);
+    row.saved_path = UiText(t.saved_path);
+    row.error = UiText(t.error);
+    if (t.status == "pending" || t.status == "running") {
+      any_pending = true;
+    } else {
+      ++done_count;
+      if (t.status == "succeeded") ++ok_count;
+    }
+    rows.push_back(std::move(row));
+  }
+
+  ui_->batch_results_model->set_vector(std::move(rows));
+  active_batch_has_pending_ = any_pending;
+  if (any_pending) {
+    next_batch_poll_at_ = std::chrono::steady_clock::now() + std::chrono::milliseconds(1200);
+    ui_->main->set_batch_status_summary(UiText(
+        zh ? ("执行中：" + std::to_string(done_count) + "/" + std::to_string(snap.tasks.size()) + " 已完成")
+           : ("In progress: " + std::to_string(done_count) + "/" + std::to_string(snap.tasks.size()) + " done")));
+  } else {
+    ui_->main->set_batch_status_summary(UiText(
+        zh ? ("已完成：" + std::to_string(ok_count) + "/" + std::to_string(snap.tasks.size()) + " 成功")
+           : ("Completed: " + std::to_string(ok_count) + "/" + std::to_string(snap.tasks.size()) + " succeeded")));
+  }
+}
+
+void GuiApplication::TickRemoteOps() {
+  if (!ui_) return;
+  const bool enabled = config_center_->IsRemoteTasksEnabled() && account_sync_.IsLoggedIn();
+  const std::string server_url = config_center_->GetSyncServerUrl();
+  const std::string token = account_sync_.AuthToken();
+  const std::string local_id(client_id_);
+  const std::string save_dir = config_center_->GetFileTransferSavePath();
+  const std::string inbox_dir = save_dir.empty() ? RemoteOpsEngine::DefaultInboxDirectory() : save_dir;
+  const std::string sig = (enabled ? "1|" : "0|") + server_url + "|" +
+                          (token.empty() ? "0" : "1") + "|" + local_id + "|" + inbox_dir;
+  if (sig != last_agent_config_sig_) {
+    last_agent_config_sig_ = sig;
+    remote_ops_.ConfigureAgent(enabled, server_url, config_center_->GetUpdateProxy(),
+                               token, local_id, inbox_dir);
+  }
+
+  ui_->main->set_batch_busy(remote_ops_.IsControllerBusy());
+  ui_->main->set_batch_upload_progress(remote_ops_.UploadProgressPercent());
+
+  while (auto snap = remote_ops_.PollBatchSnapshot()) {
+    ApplyBatchSnapshot(*snap);
+  }
+
+  if (ui_->main->get_batch_ops_open() && active_batch_has_pending_ &&
+      !active_batch_id_.empty() && account_sync_.IsLoggedIn()) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= next_batch_poll_at_) {
+      next_batch_poll_at_ = now + std::chrono::milliseconds(1500);
+      remote_ops_.RefreshBatch(server_url, config_center_->GetUpdateProxy(),
+                               token, active_batch_id_, active_batch_is_file_push_);
+    }
+  }
 }
 
 void GuiApplication::TickAccountSync() {
@@ -13432,6 +13970,7 @@ void GuiApplication::SyncGallery() {
 }
 
 void GuiApplication::Cleanup() {
+  remote_ops_.Shutdown();
   account_sync_.Shutdown();
   drain_keyboard_.reset();
   // Deactivate queued presentation work before sessions/renderers are released.
