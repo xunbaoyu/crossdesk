@@ -53,8 +53,10 @@ public:
 
 private:
   struct SlintUi;
+  struct StreamHost;
   struct StreamView;
   StreamView* FindStreamView(const std::string& id);
+  StreamView* ActiveStreamView();
   struct CursorDeliveryState {
     CursorState last_sent{};
     uint64_t connection_epoch = 0;
@@ -84,8 +86,14 @@ private:
   void CancelFileDrag(StreamView& view, bool escape_pressed = false);
   void CancelRemoteDrag();
 #endif
-  void BindKeyboardMapping(StreamView& view);
-  void BindStreamCallbacks(StreamView& view);
+  void BindKeyboardMapping(StreamHost& host);
+  void BindStreamCallbacks(StreamHost& host);
+  void InitializeStreamHost(StreamHost& host, StreamView& initial_view);
+  void SwitchActiveStreamTab(const std::string& target_id);
+  void CloseStreamTab(const std::string& id);
+  void SyncStreamSessionTabs();
+  std::string FormatSessionTabLabel(const StreamView& view, std::string* tooltip_out = nullptr);
+  void PresentStreamHostWindow(StreamHost& host);
   void Tick();
   void UpdateTickInterval();
 #if CROSSDESK_HAS_DEVICE_CLI

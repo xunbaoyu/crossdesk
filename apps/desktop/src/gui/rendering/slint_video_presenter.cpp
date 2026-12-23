@@ -74,7 +74,7 @@ struct SlintVideoPresenter<Window>::Impl : std::enable_shared_from_this<Impl> {
       : renderer(std::move(renderer)), remote_id(std::move(remote_id)) {}
 
   std::shared_ptr<VideoRenderer> renderer;
-  const std::string remote_id;
+  std::string remote_id;
   slint::ComponentHandle<Window>* stream = nullptr;
   DirtyCallback dirty_callback;
   uint64_t displayed_frame_sequence = 0;
@@ -396,6 +396,31 @@ void SlintVideoPresenter<Window>::OnVisibilityChanged([[maybe_unused]] bool visi
   impl_->gl_requested_sequence = 0;
   impl_->gl_redraw_pending = visible && opengl_renderer && opengl_renderer->IsReady();
 #endif
+}
+
+template <typename Window>
+void SlintVideoPresenter<Window>::SetSelectedStream(std::string remote_id) {
+#if !defined(__APPLE__) && !defined(__OHOS__)
+  {
+    std::lock_guard lock(impl_->gl_mutex);
+    if (impl_->remote_id == remote_id) return;
+    impl_->remote_id = std::move(remote_id);
+    impl_->gl_pending_sequence = 0;
+    impl_->gl_pending_frame.clear();
+    impl_->gl_last_outcome = {};
+    impl_->gl_requested_sequence = 0;
+    impl_->gl_last_counted_sequence = 0;
+    impl_->gl_presented_since_sync = 0;
+    impl_->gl_redraw_pending = true;
+  }
+#else
+  if (impl_->remote_id == remote_id) return;
+  impl_->remote_id = std::move(remote_id);
+#endif
+  impl_->displayed_frame_sequence = 0;
+  impl_->seeded_frame_sequence = 0;
+  impl_->renderer->SetSelectedStream(impl_->remote_id);
+  impl_->MarkDirty();
 }
 
 template <typename Window>

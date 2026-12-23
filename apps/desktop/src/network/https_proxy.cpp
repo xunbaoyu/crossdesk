@@ -22,6 +22,12 @@ HttpsRequest MakeHttpsRequest(const HttpProxyRoute& proxy, const std::string& ur
       !set(CURLOPT_FOLLOWLOCATION, redirects ? 1L : 0L) || !set(CURLOPT_MAXREDIRS, 4L) ||
       !set(CURLOPT_CONNECTTIMEOUT, 10L) || !set(CURLOPT_TIMEOUT, timeout_seconds) ||
       !set(CURLOPT_FAILONERROR, 1L)) return {};
+#if defined(_WIN32) && defined(CURLSSLOPT_REVOKE_BEST_EFFORT)
+  // Avoid failing Schannel HTTPS requests when VPN/TUN adapters (e.g. FlClash)
+  // block CRL/OCSP revocation endpoints while keeping full certificate chain
+  // and hostname verification enabled.
+  curl_easy_setopt(c, CURLOPT_SSL_OPTIONS, static_cast<long>(CURLSSLOPT_REVOKE_BEST_EFFORT));
+#endif
 #if LIBCURL_VERSION_NUM >= 0x075500
   if (!set(CURLOPT_PROTOCOLS_STR, "https") || !set(CURLOPT_REDIR_PROTOCOLS_STR, "https")) return {};
 #else

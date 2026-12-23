@@ -487,6 +487,9 @@ inline int ApplyStreamWindowStrings(
       Text(localization::transport_encryption_enabled[language]));
   strings.set_stats_encryption_disabled(
       Text(localization::transport_encryption_disabled[language]));
+  strings.set_switch_display(Text(localization::Literal("切换显示器", language)));
+  strings.set_close_session_tab(Text(localization::Literal("断开并关闭标签", language)));
+  strings.set_add_session_tab(Text(localization::Literal("新建远程连接", language)));
   return language;
 }
 

@@ -64,7 +64,7 @@ void ApplyTitlebarTheme(HWND window, const auto& stream, bool multiple_displays)
   const auto scheme = stream.template global<ui::UiTheme>().get_color_scheme();
   const bool dark = ApplyCaptionAppearance(window, scheme, high_contrast);
   const COLORREF background = multiple_displays
-      ? (dark ? RGB(29, 31, 36) : RGB(237, 240, 245))
+      ? (dark ? RGB(29, 31, 36) : RGB(232, 235, 240))
       : (dark ? RGB(35, 36, 39) : RGB(255, 255, 255));
   if (high_contrast) {
     theme.set_active_background(ToColor(GetSysColor(COLOR_ACTIVECAPTION)));
@@ -369,9 +369,15 @@ bool ConfigureWindowsStreamTitlebar(const slint::ComponentHandle<Window>& stream
   auto* bar = reinterpret_cast<Titlebar<Window>*>(data);
   const auto scheme = stream->template global<ui::UiTheme>().get_color_scheme();
   bool multiple_displays = false;
-  if constexpr (requires { stream->get_displays(); }) {
-    const auto displays = stream->get_displays();
-    multiple_displays = displays && displays->row_count() > 1;
+  if constexpr (requires { stream->get_session_tabs(); }) {
+    const auto tabs = stream->get_session_tabs();
+    multiple_displays = tabs && tabs->row_count() > 0;
+  }
+  if (!multiple_displays) {
+    if constexpr (requires { stream->get_displays(); }) {
+      const auto displays = stream->get_displays();
+      multiple_displays = displays && displays->row_count() > 1;
+    }
   }
   if (bar->color_scheme != scheme || bar->multiple_displays != multiple_displays) {
     bar->color_scheme = scheme;

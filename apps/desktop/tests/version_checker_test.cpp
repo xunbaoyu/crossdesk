@@ -52,6 +52,10 @@ int main() {
                     crossdesk::IsNewerVersionWithMetadata(
                         "v1.3.5-9-20260529", "v1.3.6-1-20260529", "", -1),
                     true);
+  ok &= ExpectEqual("1.7.14-20261223 is newer than 1.7.13-20261223",
+                    crossdesk::IsNewerVersionWithMetadata(
+                        "1.7.13-20261223", "1.7.14-20261223", "2026-12-23", -1),
+                    true);
 
   const auto info =
       crossdesk::ParseVersionInfo({{"latest_version", "v1.3.5-20260529"},

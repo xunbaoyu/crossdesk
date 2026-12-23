@@ -92,6 +92,80 @@ bool VerifyWindowsCaption(TestPlatform& backend) {
   stream->hide();
   return hidden;
 }
+
+bool VerifySessionTabBar(TestPlatform& backend) {
+  auto stream = crossdesk::ui::StreamWindow::create();
+  auto& window = stream->window();
+  auto tabs = std::make_shared<slint::VectorModel<crossdesk::ui::SessionTabItem>>(
+      std::vector<crossdesk::ui::SessionTabItem>{
+          {"Mac Mini(xdeMac-Mini.local)", "Mac Mini(xdeMac-Mini.local) · 845 470 196", true, false},
+          {"拼多多顶津游戏(0bjgdgci-R46ZsT)", "拼多多顶津游戏(0bjgdgci-R46ZsT) · 675 478 459", true, false},
+          {"闲鱼迷路的信(0caeiae-SO2ls8)", "闲鱼迷路的信(0caeiae-SO2ls8) · 738 860 567", true, false},
+      });
+  stream->set_session_tabs(tabs);
+  stream->set_active_session_tab(1);
+  window.dispatch_resize_event(slint::LogicalSize({1280, 720}));
+  stream->show();
+  backend.adapter->Render();
+
+  if (stream->get_video_area_top() != 34.f) {
+    std::cerr << "Session tab bar should reserve 34px top inset, got "
+              << stream->get_video_area_top() << '\n';
+    return false;
+  }
+  if (stream->get_windows_tabs_width() <= 300.f) {
+    std::cerr << "Session tab bar width should cover tabs and + button, got "
+              << stream->get_windows_tabs_width() << '\n';
+    return false;
+  }
+
+  int selected = -1;
+  int closed = -1;
+  int added = 0;
+  stream->on_select_session_tab([&](int idx) { selected = idx; });
+  stream->on_close_session_tab([&](int idx) { closed = idx; });
+  stream->on_add_session_tab([&] { ++added; });
+
+  // Click the first tab label area (x ~ 50, y = 17).
+  const slint::LogicalPosition first_tab({50.f, 17.f});
+  window.dispatch_pointer_press_event(first_tab, slint::PointerEventButton::Left);
+  window.dispatch_pointer_release_event(first_tab, slint::PointerEventButton::Left);
+  if (selected != 0) {
+    std::cerr << "Expected clicking first tab to select 0, got " << selected << '\n';
+    return false;
+  }
+
+  // Click the '+' button near the trailing edge of the session tab strip.
+  const float add_x = stream->get_windows_tabs_width() - 15.f;
+  const slint::LogicalPosition add_btn({add_x, 17.f});
+  window.dispatch_pointer_press_event(add_btn, slint::PointerEventButton::Left);
+  window.dispatch_pointer_release_event(add_btn, slint::PointerEventButton::Left);
+  if (added != 1) {
+    std::cerr << "Expected clicking + button to invoke add-session-tab, got " << added << '\n';
+    return false;
+  }
+
+  // Click the 'x' close button on the last tab (just left of the divider and '+' button).
+  const float close_x = stream->get_windows_tabs_width() - 52.f;
+  const slint::LogicalPosition close_btn({close_x, 17.f});
+  window.dispatch_pointer_press_event(close_btn, slint::PointerEventButton::Left);
+  window.dispatch_pointer_release_event(close_btn, slint::PointerEventButton::Left);
+  if (closed != 2) {
+    std::cerr << "Expected clicking x on last tab to close index 2, got " << closed << '\n';
+    return false;
+  }
+
+  // Verify Windows caption mode with session tabs keeps exact caption height.
+  stream->set_windows_titlebar(true);
+  stream->set_windows_caption_height(31.f);
+  backend.adapter->Render();
+  if (stream->get_video_area_top() != 31.f) {
+    std::cerr << "Windows session tab bar must match caption height\n";
+    return false;
+  }
+  stream->hide();
+  return true;
+}
 }  // namespace
 
 int main() {
@@ -100,6 +174,10 @@ int main() {
   slint::platform::set_platform(std::move(platform));
   if (!VerifyWindowsCaption(*backend)) {
     std::cerr << "Windows caption buttons and video must follow the current caption height\n";
+    return 1;
+  }
+  if (!VerifySessionTabBar(*backend)) {
+    std::cerr << "Multi-session tab bar rendering/interaction check failed\n";
     return 1;
   }
   auto stream = crossdesk::ui::StreamWindow::create();

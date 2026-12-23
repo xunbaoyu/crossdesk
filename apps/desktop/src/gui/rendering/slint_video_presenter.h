@@ -68,6 +68,7 @@ public:
   bool EnsureAttached();
   bool NeedsRedraw() const;
   void OnVisibilityChanged(bool visible);
+  void SetSelectedStream(std::string remote_id);
 
   PresentResult Present(const Frame& frame);
   void Detach();

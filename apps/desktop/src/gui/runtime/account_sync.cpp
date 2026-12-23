@@ -39,6 +39,56 @@ std::string CleanBaseUrl(std::string url) {
   return url;
 }
 
+#ifdef _WIN32
+std::string ReadWindowsSystemHttpsProxy() {
+  HKEY key = nullptr;
+  if (RegOpenKeyExW(HKEY_CURRENT_USER,
+                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+                    0, KEY_READ, &key) != ERROR_SUCCESS) {
+    return {};
+  }
+  DWORD enabled = 0;
+  DWORD enabled_size = sizeof(enabled);
+  std::string result;
+  if (RegQueryValueExW(key, L"ProxyEnable", nullptr, nullptr,
+                       reinterpret_cast<LPBYTE>(&enabled), &enabled_size) == ERROR_SUCCESS &&
+      enabled == 1) {
+    wchar_t wide_proxy[512]{};
+    DWORD proxy_size = sizeof(wide_proxy) - sizeof(wchar_t);
+    DWORD type = 0;
+    if (RegQueryValueExW(key, L"ProxyServer", nullptr, &type,
+                         reinterpret_cast<LPBYTE>(wide_proxy), &proxy_size) == ERROR_SUCCESS &&
+        (type == REG_SZ || type == REG_EXPAND_SZ) && wide_proxy[0] != L'\0') {
+      int utf8_len = WideCharToMultiByte(CP_UTF8, 0, wide_proxy, -1, nullptr, 0, nullptr, nullptr);
+      if (utf8_len > 1) {
+        std::string raw(static_cast<size_t>(utf8_len - 1), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, wide_proxy, -1, raw.data(), utf8_len - 1, nullptr, nullptr);
+        // Handle either "host:port" or "http=...;https=host:port;..." formats.
+        if (raw.find('=') != std::string::npos) {
+          size_t pos = 0;
+          std::string https_entry, http_entry;
+          while (pos < raw.size()) {
+            size_t next = raw.find(';', pos);
+            std::string token = raw.substr(pos, next == std::string::npos ? next : next - pos);
+            if (token.rfind("https=", 0) == 0) https_entry = token.substr(6);
+            else if (token.rfind("http=", 0) == 0) http_entry = token.substr(5);
+            if (next == std::string::npos) break;
+            pos = next + 1;
+          }
+          raw = !https_entry.empty() ? https_entry : http_entry;
+        }
+        if (!raw.empty()) {
+          if (raw.find("://") == std::string::npos) raw = "http://" + raw;
+          result = raw;
+        }
+      }
+    }
+  }
+  RegCloseKey(key);
+  return result;
+}
+#endif
+
 }  // namespace
 
 AccountSyncClient::AccountSyncClient() = default;
@@ -438,40 +488,85 @@ bool AccountSyncClient::HttpPostJson(const HttpProxyRoute& proxy, const std::str
   http_status = 0;
   response_body.clear();
   error_out.clear();
-  auto handle = MakeHttpsRequest(proxy, url, false, 15L);
-  if (!handle) {
-    error_out = "network_error";
-    return false;
-  }
-  CURL* c = handle.get();
-  // Read JSON error responses on 4xx/5xx instead of failing before body delivery.
-  curl_easy_setopt(c, CURLOPT_FAILONERROR, 0L);
-  curl_easy_setopt(c, CURLOPT_POST, 1L);
-  curl_easy_setopt(c, CURLOPT_POSTFIELDS, body.data());
-  curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
-  curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, CurlWriteCallback);
-  curl_easy_setopt(c, CURLOPT_WRITEDATA, &response_body);
 
-  struct curl_slist* headers = nullptr;
-  headers = curl_slist_append(headers, "Content-Type: application/json");
-  headers = curl_slist_append(headers, "Accept: application/json");
-  std::string auth_header;
-  if (!token.empty()) {
-    auth_header = "Authorization: Bearer " + token;
-    headers = curl_slist_append(headers, auth_header.c_str());
-  }
-  curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+  const auto perform = [&](const HttpProxyRoute& route, bool force_http11,
+                           CURLcode& out_code) -> bool {
+    response_body.clear();
+    http_status = 0;
+    auto handle = MakeHttpsRequest(route, url, false, 15L);
+    if (!handle) {
+      out_code = CURLE_FAILED_INIT;
+      return false;
+    }
+    CURL* c = handle.get();
+    // Read JSON error responses on 4xx/5xx instead of failing before body delivery.
+    curl_easy_setopt(c, CURLOPT_FAILONERROR, 0L);
+    curl_easy_setopt(c, CURLOPT_POST, 1L);
+    curl_easy_setopt(c, CURLOPT_POSTFIELDS, body.data());
+    curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, static_cast<curl_off_t>(body.size()));
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, CurlWriteCallback);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &response_body);
+    if (force_http11) {
+      curl_easy_setopt(c, CURLOPT_HTTP_VERSION, static_cast<long>(CURL_HTTP_VERSION_1_1));
+    }
 
-  const CURLcode code = curl_easy_perform(c);
-  if (code == CURLE_OK) {
-    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &http_status);
-  } else {
-    error_out = (code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_SSL_CACERT_BADFILE)
-                    ? "tls_error"
-                    : "network_error";
+    struct curl_slist* headers = nullptr;
+    headers = curl_slist_append(headers, "Content-Type: application/json");
+    headers = curl_slist_append(headers, "Accept: application/json");
+    std::string auth_header;
+    if (!token.empty()) {
+      auth_header = "Authorization: Bearer " + token;
+      headers = curl_slist_append(headers, auth_header.c_str());
+    }
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, headers);
+
+    out_code = curl_easy_perform(c);
+    if (out_code == CURLE_OK) {
+      curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &http_status);
+    }
+    curl_slist_free_all(headers);
+    return out_code == CURLE_OK;
+  };
+
+  CURLcode code = CURLE_OK;
+  if (perform(proxy, false, code)) return true;
+
+  LOG_WARN("AccountSync POST {} failed (attempt 1, direct={}): curl={} ({})",
+           url, proxy.url.empty(), static_cast<int>(code), curl_easy_strerror(code));
+
+  // Retry once over HTTP/1.1 on transient transport/HTTP2 failures.
+  const bool retryable =
+      code == CURLE_COULDNT_CONNECT || code == CURLE_OPERATION_TIMEDOUT ||
+      code == CURLE_SSL_CONNECT_ERROR || code == CURLE_SEND_ERROR ||
+      code == CURLE_RECV_ERROR || code == CURLE_GOT_NOTHING ||
+      code == CURLE_HTTP2 || code == CURLE_HTTP2_STREAM;
+  if (retryable && perform(proxy, true, code)) return true;
+
+#ifdef _WIN32
+  // When CrossDesk is set to direct mode but a Windows system proxy (e.g.
+  // FlClash / corporate proxy) is active and direct HTTPS failed, fall back
+  // once to the Windows system proxy before reporting a network error.
+  if (proxy.url.empty() && code != CURLE_PEER_FAILED_VERIFICATION &&
+      code != CURLE_SSL_CACERT_BADFILE) {
+    const std::string sys_proxy = ReadWindowsSystemHttpsProxy();
+    if (!sys_proxy.empty()) {
+      HttpProxyRoute fallback_route;
+      fallback_route.url = sys_proxy;
+      fallback_route.valid = true;
+      CURLcode fallback_code = CURLE_OK;
+      LOG_INFO("AccountSync POST {} retrying via Windows system proxy {}", url, sys_proxy);
+      if (perform(fallback_route, true, fallback_code)) return true;
+      LOG_WARN("AccountSync POST {} system proxy fallback failed: curl={} ({})",
+               url, static_cast<int>(fallback_code), curl_easy_strerror(fallback_code));
+      code = fallback_code;
+    }
   }
-  curl_slist_free_all(headers);
-  return code == CURLE_OK;
+#endif
+
+  error_out = (code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_SSL_CACERT_BADFILE)
+                  ? "tls_error"
+                  : "network_error";
+  return false;
 }
 
 void AccountSyncClient::RunJob(const Job& job) {

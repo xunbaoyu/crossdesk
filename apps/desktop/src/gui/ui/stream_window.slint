@@ -11,6 +11,13 @@ import { RemoteCursor, AdjustedPointer, StreamCursorSprite, HostCursorPosition }
 import { DetailPopup, DetailPopupRow, EndpointPopup } from "detail_popup.slint";
 import { FontAwesomeIcons, IconButton, PrimaryButton, SecondaryButton, DialogSurface, ImGuiFontStyle, ControlStyle, ButtonStyle, ScrollingText, HoverTooltip, ToggleSwitch } from "common.slint";
 
+export struct SessionTabItem {
+    label: string,
+    tooltip: string,
+    connected: bool,
+    view-only: bool,
+}
+
 export struct FileTransferEntry {
     name: string,
     status: string,
@@ -115,6 +122,9 @@ export global StreamStrings {
     in-out property <string> stats-encryption: "Encryption";
     in-out property <string> stats-encryption-enabled: "Enabled";
     in-out property <string> stats-encryption-disabled: "Disabled";
+    in-out property <string> switch-display: "Switch display";
+    in-out property <string> close-session-tab: "Disconnect and close tab";
+    in-out property <string> add-session-tab: "New remote connection";
 }
 
 struct ControlBarTooltip {
@@ -665,6 +675,233 @@ component WindowsCaptionButton inherits Rectangle {
     touch := TouchArea { clicked => { root.clicked(); } }
 }
 
+component SessionTabs inherits Rectangle {
+    in property <[SessionTabItem]> tabs;
+    in property <int> selected;
+    in property <length> window-width;
+    in property <bool> windows-titlebar;
+    in property <bool> window-active: true;
+    private property <bool> high-contrast: root.windows-titlebar && WindowsTitlebarTheme.high-contrast;
+    private property <color> bar-bg: root.high-contrast
+        ? WindowsTitlebarTheme.caption-background(root.window-active)
+        : UiTheme.pick(#e8ebf0, #1d1f24);
+    private property <color> inactive-text: root.high-contrast
+        ? WindowsTitlebarTheme.caption-text(root.window-active)
+        : UiTheme.pick(#394150, #b8becb);
+    private property <color> active-text: root.high-contrast
+        ? WindowsTitlebarTheme.highlight-text
+        : UiTheme.pick(#151b26, #f2f5fb);
+    private property <int> hovered-tab: -1;
+    private property <int> hovered-close: -1;
+    private property <bool> add-hovered: false;
+    private property <length> tooltip-x;
+    callback select(int);
+    callback close(int);
+    callback add();
+
+    background: root.bar-bg;
+    private property <length> trailing-space: 40px;
+    preferred-width: strip.preferred-width + 12px + root.trailing-space;
+    out property <length> interactive-width: scroll.x + min(strip.preferred-width, scroll.width) + 38px;
+
+    scroll := ScrollView {
+        x: 6px;
+        width: max(0px, parent.width - 12px - root.trailing-space);
+        height: parent.height;
+        horizontal-scrollbar-policy: as-needed;
+        vertical-scrollbar-policy: always-off;
+        content-width: strip.preferred-width;
+        changed viewport-x => { root.hovered-tab = -1; root.hovered-close = -1; }
+        strip := HorizontalLayout {
+            y: (root.height - self.height) / 2;
+            height: clamp(root.height - 6px, 20px, 28px);
+            spacing: 4px;
+            width: self.preferred-width;
+            for item[index] in root.tabs: tab-item := Rectangle {
+                private property <bool> current: index == root.selected;
+                private property <bool> hovered: root.hovered-tab == index || root.hovered-close == index;
+                private property <bool> highlighted: root.high-contrast && (self.current || self.hovered);
+                private property <color> fg: self.highlighted ? WindowsTitlebarTheme.highlight-text
+                    : self.current ? root.active-text : root.inactive-text;
+                measure := Text {
+                    visible: false;
+                    text: item.label;
+                    font-size: 12px;
+                    font-weight: 500;
+                }
+                width: clamp(measure.preferred-width + (item.connected ? 42px : 52px), 108px, 240px);
+                border-radius: 6px;
+                background: self.highlighted ? WindowsTitlebarTheme.highlight
+                    : self.current ? UiTheme.pick(#ffffff, #343946)
+                    : self.hovered ? UiTheme.pick(#dce1e9, #2a2e38) : transparent;
+                border-width: self.current || self.highlighted ? 1px : 0px;
+                border-color: root.high-contrast ? self.fg : UiTheme.pick(#d4dae4, #ffffff18);
+                animate background {
+                    duration: 120ms;
+                    easing: ease-out;
+                    enabled: !root.high-contrast;
+                }
+                accessible-role: button;
+                accessible-label: item.tooltip != "" ? item.tooltip : item.label;
+                accessible-action-default => { root.select(index); }
+
+                if index > 0 && !self.current && !self.hovered && index - 1 != root.selected
+                    && index - 1 != root.hovered-tab && index - 1 != root.hovered-close && !root.high-contrast: Rectangle {
+                    x: -2.5px;
+                    y: (parent.height - self.height) / 2;
+                    width: 1px;
+                    height: min(14px, max(8px, parent.height - 8px));
+                    background: UiTheme.pick(#c2c8d4, #ffffff22);
+                }
+
+                if !item.connected: Rectangle {
+                    x: 8px;
+                    y: (parent.height - self.height) / 2;
+                    width: 6px;
+                    height: 6px;
+                    border-radius: 3px;
+                    background: #e09112;
+                }
+
+                Text {
+                    x: item.connected ? 10px : 19px;
+                    width: max(0px, parent.width - self.x - 26px);
+                    height: parent.height;
+                    text: item.label;
+                    color: parent.fg;
+                    font-size: 12px;
+                    font-weight: parent.current ? 500 : 400;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                tab-touch := TouchArea {
+                    x: 0px;
+                    width: max(0px, parent.width - 25px);
+                    mouse-cursor: pointer;
+                    changed has-hover => {
+                        if self.has-hover {
+                            root.hovered-tab = index;
+                            root.tooltip-x = self.absolute-position.x - root.absolute-position.x + self.width / 2;
+                        } else if root.hovered-tab == index {
+                            root.hovered-tab = -1;
+                        }
+                    }
+                    pointer-event(event) => {
+                        if event.button == PointerEventButton.middle && event.kind == PointerEventKind.up {
+                            root.close(index);
+                        }
+                    }
+                    clicked => { root.select(index); }
+                }
+
+                Rectangle {
+                    x: parent.width - 23px;
+                    y: (parent.height - self.height) / 2;
+                    width: 19px;
+                    height: min(19px, parent.height - 2px);
+                    border-radius: 4px;
+                    background: close-touch.pressed ? UiTheme.pick(#0000001e, #ffffff28)
+                        : close-touch.has-hover ? UiTheme.pick(#00000012, #ffffff18) : transparent;
+                    accessible-role: button;
+                    accessible-label: StreamStrings.close-session-tab;
+                    accessible-action-default => { root.close(index); }
+                    Path {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 9px;
+                        height: 9px;
+                        viewbox-width: 10;
+                        viewbox-height: 10;
+                        commands: "M 1.75 1.75 L 8.25 8.25 M 8.25 1.75 L 1.75 8.25";
+                        stroke: close-touch.has-hover ? tab-item.fg : tab-item.fg.with-alpha(0.68);
+                        stroke-width: 1.25px;
+                        stroke-line-cap: round;
+                    }
+                    close-touch := TouchArea {
+                        mouse-cursor: pointer;
+                        changed has-hover => {
+                            if self.has-hover {
+                                root.hovered-close = index;
+                                root.tooltip-x = self.absolute-position.x - root.absolute-position.x + self.width / 2;
+                            } else if root.hovered-close == index {
+                                root.hovered-close = -1;
+                            }
+                        }
+                        clicked => { root.close(index); }
+                    }
+                }
+            }
+        }
+    }
+
+    if !root.high-contrast: Rectangle {
+        x: scroll.x + min(strip.preferred-width, scroll.width) + 4px;
+        y: (root.height - self.height) / 2;
+        width: 1px;
+        height: min(16px, max(10px, root.height - 10px));
+        background: UiTheme.pick(#c2c8d4, #ffffff22);
+    }
+
+    Rectangle {
+        x: scroll.x + min(strip.preferred-width, scroll.width) + 10px;
+        y: (root.height - self.height) / 2;
+        width: 26px;
+        height: min(24px, max(18px, root.height - 6px));
+        border-radius: 6px;
+        background: add-touch.pressed ? UiTheme.pick(#cfd5df, #353a46)
+            : add-touch.has-hover ? (root.high-contrast ? WindowsTitlebarTheme.highlight : UiTheme.pick(#dce1e9, #2c303b))
+            : transparent;
+        accessible-role: button;
+        accessible-label: StreamStrings.add-session-tab;
+        accessible-action-default => { root.add(); }
+        Path {
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            width: 12px;
+            height: 12px;
+            viewbox-width: 12;
+            viewbox-height: 12;
+            commands: "M 6 1.5 L 6 10.5 M 1.5 6 L 10.5 6";
+            stroke: add-touch.has-hover && root.high-contrast
+                ? WindowsTitlebarTheme.highlight-text
+                : root.inactive-text;
+            stroke-width: 1.3px;
+            stroke-line-cap: round;
+        }
+        add-touch := TouchArea {
+            mouse-cursor: pointer;
+            changed has-hover => {
+                root.add-hovered = self.has-hover;
+                if self.has-hover {
+                    root.tooltip-x = self.absolute-position.x - root.absolute-position.x + self.width / 2;
+                }
+            }
+            clicked => { root.add(); }
+        }
+    }
+
+    if !root.high-contrast: Rectangle {
+        x: 0px;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: UiTheme.pick(#d6dce6, #ffffff14);
+    }
+
+    if root.add-hovered
+        || (root.hovered-close >= 0 && root.hovered-close < root.tabs.length)
+        || (root.hovered-tab >= 0 && root.hovered-tab < root.tabs.length): HoverTooltip {
+        text: root.add-hovered ? StreamStrings.add-session-tab
+            : root.hovered-close >= 0 ? StreamStrings.close-session-tab
+            : (root.tabs[root.hovered-tab].tooltip != "" ? root.tabs[root.hovered-tab].tooltip : root.tabs[root.hovered-tab].label);
+        available-width: root.window-width - 8px;
+        x: clamp(root.absolute-position.x + root.tooltip-x - self.width / 2,
+            4px, root.window-width - self.width - 4px) - root.absolute-position.x;
+        y: root.height + 4px;
+    }
+}
+
 component StreamTitlebar inherits Rectangle {
     x: 0px; y: 0px;
     in property <bool> custom-titlebar;
@@ -672,21 +909,28 @@ component StreamTitlebar inherits Rectangle {
     in property <length> windows-buttons-width;
     in property <bool> window-active;
     in property <bool> window-maximized;
+    in property <[SessionTabItem]> session-tabs;
+    in property <int> active-session-tab: 0;
     in property <[string]> displays;
     in property <[string]> display-full-names;
     in property <int> selected-display;
     in property <bool> display-windows-supported;
     in property <bool> show-fullscreen-button;
     in property <string> display-window-tooltip;
+    private property <bool> has-session-tabs: root.session-tabs.length > 0;
     private property <bool> draws-caption: root.custom-titlebar || root.windows-titlebar;
     private property <length> caption-controls-width: root.windows-titlebar
         ? root.windows-buttons-width : LinuxTitlebarStyle.controls-width(true);
-    out property <length> tabs-width: title-tabs.visible ? title-tabs.width : 0px;
+    out property <length> tabs-width: session-bar.visible ? min(session-bar.width, session-bar.interactive-width)
+        : title-tabs.visible ? title-tabs.width : 0px;
     callback stream-title-drag(int, length, length);
     callback minimize-stream-window();
     callback toggle-maximize-stream-window();
     callback close-stream-window();
     callback activate-display-tab(int, bool);
+    callback select-session-tab(int);
+    callback close-session-tab(int);
+    callback add-session-tab();
     callback toggle-fullscreen();
 
     // Paint the full caption over the video surface, including the button area.
@@ -694,7 +938,14 @@ component StreamTitlebar inherits Rectangle {
         x: 0px;
         width: parent.width;
         height: parent.height;
-        background: title-tabs.background;
+        background: root.has-session-tabs ? session-bar.background : title-tabs.background;
+    }
+    if root.windows-titlebar && root.has-session-tabs && !WindowsTitlebarTheme.high-contrast: Rectangle {
+        x: 0px;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: UiTheme.pick(#d6dce6, #ffffff14);
     }
     if root.windows-titlebar: HorizontalLayout {
         x: parent.width - self.width;
@@ -742,7 +993,7 @@ component StreamTitlebar inherits Rectangle {
     if root.custom-titlebar: LinuxTitlebar {
         width: parent.width;
         height: root.height;
-        background: title-tabs.background;
+        background: root.has-session-tabs ? session-bar.background : title-tabs.background;
         z: 100;
         window-active: root.window-active;
         can-maximize: true;
@@ -756,8 +1007,26 @@ component StreamTitlebar inherits Rectangle {
         close => { root.close-stream-window(); }
     }
 
+    session-bar := SessionTabs {
+        visible: root.has-session-tabs;
+        windows-titlebar: root.windows-titlebar;
+        window-active: root.window-active;
+        x: 0px; y: 0px;
+        width: root.draws-caption
+            ? min(max(0px, parent.width - root.caption-controls-width - 36px), self.preferred-width)
+            : parent.width;
+        height: root.height;
+        z: 101;
+        tabs: root.session-tabs;
+        selected: root.active-session-tab;
+        window-width: root.width;
+        select(index) => { root.select-session-tab(index); }
+        close(index) => { root.close-session-tab(index); }
+        add => { root.add-session-tab(); }
+    }
+
     title-tabs := DisplayTabs {
-        visible: root.displays.length > 0;
+        visible: !root.has-session-tabs && root.displays.length > 0;
         windows-titlebar: root.windows-titlebar;
         window-active: root.window-active;
         x: 0px; y: 0px;
@@ -1114,6 +1383,11 @@ export component StreamWindow inherits Window {
     callback dismiss-privacy-unlock;
     callback lock-privacy;
     callback dismiss-remote-update;
+    in property <[SessionTabItem]> session-tabs;
+    in property <int> active-session-tab: 0;
+    callback select-session-tab(int);
+    callback close-session-tab(int);
+    callback add-session-tab();
     in property <[string]> displays;
     in property <[string]> display-full-names: root.displays;
     in-out property <int> selected-display: 0;
@@ -1411,6 +1685,8 @@ export component StreamWindow inherits Window {
     animate control-edge-offset { duration: 160ms; easing: ease-out; }
     private property <length> control-button-step: 32px;
     private property <length> control-shortcut-width: root.shortcuts-visible ? root.control-button-step : 0px;
+    private property <bool> display-switcher-visible: root.displays.length > 1;
+    private property <length> control-display-width: root.display-switcher-visible ? root.control-button-step : 0px;
     private property <length> control-privacy-width: root.privacy-visible ? root.control-button-step : 0px;
     private property <length> control-game-width: root.game-mouse-available ? root.control-button-step : 0px;
     private property <length> control-microphone-width: root.microphone-visible ? root.control-button-step : 0px;
@@ -1449,6 +1725,12 @@ export component StreamWindow inherits Window {
     private property <length> shortcut-menu-x: clamp(control.x + shortcut-button.x, 4px, video.width - root.shortcut-menu-width - 4px);
     private property <length> shortcut-menu-y: root.control-panel-y(root.shortcut-menu-height);
     changed shortcuts-enabled => { if !root.shortcuts-enabled { root.shortcut-menu-open = false; } }
+    private property <bool> display-menu-open: false;
+    private property <length> display-menu-width: min(240px, video.width - 8px);
+    private property <length> display-menu-height: min(max(1, root.displays.length) * 32px + 16px, max(48px, video.height - root.control-toolbar-height - root.control-panel-gap));
+    private property <length> display-menu-x: clamp(control.x + display-button.x, 4px, video.width - root.display-menu-width - 4px);
+    private property <length> display-menu-y: root.control-panel-y(root.display-menu-height);
+    changed display-switcher-visible => { if !root.display-switcher-visible { root.display-menu-open = false; } }
     in-out property <bool> video-menu-open: false;
     changed video-menu-open => { if !self.video-menu-open { root.commit-input-sensitivity(); } }
     private property <length> video-menu-width: min(320px, video.width - 8px);
@@ -1482,7 +1764,7 @@ export component StreamWindow inherits Window {
         video.width - root.disconnect-menu-width - 4px);
     private property <length> disconnect-menu-y: root.control-panel-y(root.disconnect-menu-height);
     private property <bool> control-menu-open:
-        root.shortcut-menu-open || root.video-menu-open || root.disconnect-menu-open;
+        root.shortcut-menu-open || root.display-menu-open || root.video-menu-open || root.disconnect-menu-open;
     out property <bool> local-input-active: root.modal-visible || root.control-menu-open;
     changed control-menu-open => {
         root.keyboard-focus-changed(!root.control-menu-open && !root.modal-visible && input-focus.has-focus);
@@ -1591,6 +1873,7 @@ export component StreamWindow inherits Window {
             if root.control-expanded && root.control-content-visible {
                 if view-only-button.has-hover { return view-only-button.tooltip-info; }
                 if root.shortcuts-visible && shortcut-button.has-hover { return shortcut-button.tooltip-info; }
+                if root.display-switcher-visible && display-button.has-hover { return display-button.tooltip-info; }
                 if root.privacy-visible && privacy-button.has-hover { return privacy-button.tooltip-info; }
                 if video-button.has-hover { return video-button.tooltip-info; }
                 if root.game-mouse-available && game-button.has-hover { return game-button.tooltip-info; }
@@ -1630,7 +1913,9 @@ export component StreamWindow inherits Window {
     private property <length> control-press-x: 0px;
     private property <length> control-press-y: 0px;
     private property <length> titlebar-height:
-        root.fullscreen-enabled || root.native-display-tabs ? 0px : root.windows-titlebar ? root.windows-caption-height : LinuxTitlebarStyle.height;
+        root.fullscreen-enabled || root.native-display-tabs ? 0px
+        : root.windows-titlebar ? root.windows-caption-height
+        : root.session-tabs.length > 0 ? 34px : LinuxTitlebarStyle.height;
     callback begin-control-drag(length, length);
     callback move-control-drag(length, length);
     callback end-control-drag;
@@ -1649,6 +1934,7 @@ export component StreamWindow inherits Window {
 
     function close-control-menus() {
         root.shortcut-menu-open = false;
+        root.display-menu-open = false;
         root.video-menu-open = false;
         root.disconnect-menu-open = false;
     }
@@ -1861,6 +2147,9 @@ export component StreamWindow inherits Window {
         let over-shortcut-menu = root.shortcut-menu-open
             && pointer-x >= root.shortcut-menu-x && pointer-x <= root.shortcut-menu-x + root.shortcut-menu-width
             && pointer-y >= root.shortcut-menu-y && pointer-y <= root.shortcut-menu-y + root.shortcut-menu-height;
+        let over-display-menu = root.display-menu-open
+            && pointer-x >= root.display-menu-x && pointer-x <= root.display-menu-x + root.display-menu-width
+            && pointer-y >= root.display-menu-y && pointer-y <= root.display-menu-y + root.display-menu-height;
         let over-video-menu = root.video-menu-open
             && pointer-x >= root.video-menu-x && pointer-x <= root.video-menu-x + root.video-menu-width
             && pointer-y >= root.video-menu-y && pointer-y <= root.video-menu-y + root.video-menu-height;
@@ -1870,7 +2159,7 @@ export component StreamWindow inherits Window {
         let over-file-panel = root.file-transfer-visible
             && pointer-x >= root.file-panel-x && pointer-x <= root.file-panel-x + root.file-panel-width
             && pointer-y >= root.file-panel-y && pointer-y <= root.file-panel-y + root.file-panel-height;
-        return over-control || over-stats || over-shortcut-menu
+        return over-control || over-stats || over-shortcut-menu || over-display-menu
             || over-video-menu || over-disconnect-menu || over-file-panel;
     }
 
@@ -1926,6 +2215,11 @@ export component StreamWindow inherits Window {
             windows-buttons-width: root.windows-buttons-width;
             window-active: root.window-active;
             window-maximized: root.window-maximized;
+            session-tabs: root.session-tabs;
+            active-session-tab: root.active-session-tab;
+            select-session-tab(index) => { root.select-session-tab(index); }
+            close-session-tab(index) => { root.close-session-tab(index); }
+            add-session-tab => { root.add-session-tab(); }
             displays: root.displays;
             display-full-names: root.display-full-names;
             selected-display: root.selected-display;
@@ -2140,7 +2434,7 @@ export component StreamWindow inherits Window {
                         : max(self.height, root.immersive-control-pos-y), parent.height - self.height)
                     : min(max(0px, root.control-pos-y), parent.height - self.height);
                 width: root.control-visual-expanded
-                    ? min(80px + 7 * root.control-button-step + root.control-shortcut-width
+                    ? min(80px + 7 * root.control-button-step + root.control-shortcut-width + root.control-display-width
                         + root.control-privacy-width + root.control-game-width + root.control-microphone-width + root.control-minimize-width
                         + root.control-disconnect-gap, parent.width)
                     : root.control-toolbar-height;
@@ -2187,11 +2481,32 @@ export component StreamWindow inherits Window {
                         root.shortcut-menu-open = open;
                     }
                 }
+                display-button := ControlBarButton {
+                    reveal-progress: root.control-content-progress;
+                    visible: root.control-content-visible && root.display-switcher-visible;
+                    action-enabled: root.control-expanded && root.display-switcher-visible;
+                    x: shortcut-button.x + root.control-shortcut-width;
+                    y: (parent.height - self.height) / 2;
+                    icon-image: @image-url("icons/monitor-play.svg");
+                    icon-size: 18px;
+                    selected: root.display-menu-open;
+                    tooltip: StreamStrings.switch-display;
+                    accessible-role: button;
+                    accessible-label: StreamStrings.switch-display;
+                    accessible-enabled: self.action-enabled;
+                    accessible-expanded: root.display-menu-open;
+                    accessible-action-default => { if self.action-enabled { self.clicked(); } }
+                    clicked => {
+                        let open = !root.display-menu-open;
+                        root.close-control-menus();
+                        root.display-menu-open = open;
+                    }
+                }
                 view-only-button := ControlBarButton {
                     reveal-progress: root.control-content-progress;
                     visible: root.control-content-visible;
                     action-enabled: root.control-expanded;
-                    x: shortcut-button.x + root.control-shortcut-width;
+                    x: display-button.x + root.control-display-width;
                     y: (parent.height - self.height) / 2;
                     icon-image: @image-url("icons/monitor-eye.svg");
                     icon-size: 19.25px;
@@ -2841,6 +3156,72 @@ export component StreamWindow inherits Window {
                                 } else {
                                     root.close-control-menus();
                                     root.disconnect();
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if root.display-menu-open: StreamControlSurface {
+                x: root.display-menu-x; y: root.display-menu-y;
+                width: root.display-menu-width; height: root.display-menu-height; z: 11;
+                TouchArea { mouse-cursor: default; scroll-event(event) => { accept } }
+                VerticalLayout {
+                    padding: 8px; spacing: 2px;
+                    for short-label[index] in root.displays: display-row := Rectangle {
+                        private property <bool> current: index == root.selected-display;
+                        height: 30px;
+                        border-radius: UiRadius.control;
+                        background: row-touch.pressed ? ControlStyle.pressed
+                            : row-touch.has-hover ? ControlStyle.hover
+                            : self.current ? UiTheme.accent-fill(#edf4ff) : transparent;
+                        Text {
+                            x: 8px; width: 14px; height: parent.height;
+                            text: parent.current ? FontAwesomeIcons.check : "";
+                            font-family: "Font Awesome 6 Free"; font-weight: 900; font-size: 11px;
+                            color: UiTheme.accent-text(#275188);
+                            vertical-alignment: center; horizontal-alignment: center;
+                        }
+                        Text {
+                            x: 26px;
+                            width: max(0px, parent.width - self.x - (root.display-windows-supported ? 30px : 8px));
+                            height: parent.height;
+                            text: root.display-full-names[index] != "" ? root.display-full-names[index] : short-label;
+                            color: parent.current ? UiTheme.accent-text(#275188) : UiTheme.text;
+                            font-size: ImGuiFontStyle.body;
+                            font-weight: parent.current ? 600 : 400;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        row-touch := TouchArea {
+                            x: 0px;
+                            width: max(0px, parent.width - (root.display-windows-supported ? 28px : 0px));
+                            mouse-cursor: MouseCursor.pointer;
+                            scroll-event(event) => { accept }
+                            clicked => {
+                                root.display-menu-open = false;
+                                root.activate-display-tab(index, false);
+                            }
+                        }
+                        if root.display-windows-supported: Rectangle {
+                            x: parent.width - 26px;
+                            y: (parent.height - self.height) / 2;
+                            width: 22px; height: 22px;
+                            border-radius: 5px;
+                            background: pop-touch.has-hover ? ControlStyle.pressed : transparent;
+                            Path {
+                                x: 4px; y: 4px; width: 14px; height: 14px;
+                                viewbox-width: 16; viewbox-height: 16;
+                                commands: "M 9 2 L 14 2 L 14 7 M 14 2 L 7 9 M 7 4 L 3 4 L 3 13 L 12 13 L 12 9";
+                                stroke: UiTheme.secondary-text(#537be0);
+                                stroke-width: 1.3px;
+                            }
+                            pop-touch := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                scroll-event(event) => { accept }
+                                clicked => {
+                                    root.display-menu-open = false;
+                                    root.activate-display-tab(index, true);
                                 }
                             }
                         }

@@ -628,15 +628,15 @@ NSTitlebarAccessoryViewController* InstallStreamTitlebar(NSWindow* window) {
   auto* title = [[CrossDeskStreamTitleView alloc] initWithWindow:window];
   controller.view = title;
   [window addTitlebarAccessoryViewController:controller];
-  window.titleVisibility = NSWindowTitleHidden;
+  window.titleVisibility = NSWindowTitleVisible;
 
   NSView* frame = window.contentView.superview;
   frame.needsLayout = YES;
   [frame layoutSubtreeIfNeeded];
   title.windowLayoutHandler = ^BOOL(NSWindow* owner) {
     const bool restored = ConfigureStreamWindowChrome(owner);
-    owner.titleVisibility = NSWindowTitleHidden;
-    return restored && owner.titleVisibility == NSWindowTitleHidden;
+    owner.titleVisibility = NSWindowTitleVisible;
+    return restored;
   };
   return controller;
 }
@@ -1479,7 +1479,7 @@ bool MacMetalVideoRenderer::Attach(void* opaque_slint_view,
         impl_->video_view.superview != nil) {
       if (main_window && !IsStreamWindowFullscreen(opaque_slint_view)) {
         ConfigureStreamWindowChrome(requested_view.window);
-        requested_view.window.titleVisibility = NSWindowTitleHidden;
+        requested_view.window.titleVisibility = NSWindowTitleVisible;
       }
       return true;
     }
